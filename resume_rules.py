@@ -22,7 +22,7 @@ MAX_TOTAL_BULLETS = 22
 MAX_PROSE_WORDS = 800                # summary + bullets; about two pages with skills and education
 MAX_SKILLS = 40
 MAX_NUMBERS_PER_BULLET = 2
-MAX_NEW_NUMERIC_CLAIMS = 10
+MAX_NEW_NUMERIC_CLAIMS = 3        # invented metrics are the easiest bluff to catch in an interview
 MAX_THEMES = 6
 MAX_SUMMARY_KEYWORDS = 5          # job keywords in the summary; more reads as a tool list
 
@@ -31,7 +31,7 @@ MAX_SUMMARY_KEYWORDS = 5          # job keywords in the summary; more reads as a
 _NICE_MARKERS = re.compile(
     r"\b(nice[- ]to[- ]have|a plus|is a plus|are a plus|bonus|preferred|preferably|ideally|"
     r"familiarity|exposure to|desirable|optional|good to have|not required|would be great)\b", re.I)
-_NICE_HEADING = re.compile(r"\b(nice[- ]to[- ]have|preferred|bonus|plus|desirable|good to have)\b", re.I)
+_NICE_HEADING = re.compile(r"\b(nice[- ]to[- ]haves?|preferred|bonus|plus|desirable|good to haves?)\b", re.I)
 _REQ_HEADING = re.compile(r"\b(requirements?|required|qualifications|must[- ]have|what you('ll| will) (do|bring|need)|"
                           r"responsibilities|you will|you have|about you|skills)\b", re.I)
 
@@ -54,18 +54,87 @@ def _jd_lines(jd_text: str) -> list[tuple[str, bool]]:
     return out
 
 
-def split_keyword_tiers(keywords: Iterable[Any], jd_text: str) -> dict[str, list[str]]:
+# A sentence that offers choices: "a BI tool (Metabase, Hex, Looker or Tableau)",
+# "Epic or Cerner", "Airbyte or another tool (ex: Airflow)". The job needs ONE of them.
+_EXAMPLE_MARKER = re.compile(r"\b(?:e\.g\.|ex:|for example|such as|including)|\(\s*(?:e\.g|ex)\b", re.I)
+_ALTERNATIVES = re.compile(r"\b(?:or|ex:|e\.g\.|such as|like|similar|another|any of|one of)\b|/", re.I)
+
+
+def keyword_alternative_groups(keywords: Iterable[Any], jd_text: str) -> list[list[str]]:
+    """Groups of job keywords the JD lists as interchangeable choices."""
+    kws = [str(k).strip() for k in keywords or [] if str(k).strip()]
+    groups: list[list[str]] = []
+    for sent, _ in _jd_lines(jd_text):
+        if not _ALTERNATIVES.search(sent):
+            continue
+        hits = [k for k in kws if keyword_present(k, sent)]
+        # Keywords nested in another hit ("dbt" inside "dbt Semantic Layer") are not choices.
+        hits = [k for k in hits if not any(k != o and keyword_present(k, o) for o in hits)]
+        if len(hits) < 2:
+            continue
+        # Only keywords joined by the choice words count, not every tool in the sentence.
+        hits.sort(key=lambda k: sent.lower().find(k.lower()))
+        joined = [hits[0]]
+        for prev, cur in zip(hits, hits[1:]):
+            a, b = sent.lower().find(prev.lower()) + len(prev), sent.lower().find(cur.lower())
+            gap = sent[a:b] if 0 <= a <= b else ""
+            if len(gap) <= 40 and (re.fullmatch(r"[\s,;/()]*", gap) or _ALTERNATIVES.search(gap)):
+                joined.append(cur)
+            else:
+                if len(joined) > 1:
+                    groups.append(joined)
+                joined = [cur]
+        if len(joined) > 1:
+            groups.append(joined)
+    return groups
+
+
+def split_keyword_tiers(keywords: Iterable[Any], jd_text: str, master_text: str = "") -> dict[str, list[str]]:
     """must_have: the JD asks for it in at least one sentence outside a nice-to-have
     section without softening words. nice_to_have: every mention is softened
-    ("a plus", "preferred", "familiarity with") or sits under a Nice-to-have heading."""
+    ("a plus", "preferred", "familiarity with") or sits under a Nice-to-have heading.
+
+    When the JD offers choices ("Looker or Tableau"), only ONE of them is a
+    must-have: the one the candidate already has, else the one the JD stresses
+    most. The others are nice-to-have (Skills is enough), so the resume never
+    claims every alternative at once."""
     lines = _jd_lines(jd_text)
+    # Lines before the first job-section heading describe the company ("we pull
+    # data from HubSpot"): context, not a requirement, when such headings exist.
+    intro = set()
+    raw_lines = [l.strip() for l in (jd_text or "").splitlines() if l.strip()]
+    first_job = next((i for i, l in enumerate(raw_lines)
+                      if len(l) <= 70 and (_REQ_HEADING.search(l) or _JOB_HEADING.search(l))), None)
+    if first_job:
+        for l in raw_lines[:first_job]:
+            intro.update(s.strip() for s in re.split(r"(?<=[.!?;])\s+", l) if s.strip())
+
+    def soft(sentence: str, in_nice: bool, kw: str) -> bool:
+        if in_nice or _NICE_MARKERS.search(sentence) or sentence in intro:
+            return True
+        # Named only as an example of a category: "ELT tools (e.g., Fivetran, Airbyte)".
+        ex = _EXAMPLE_MARKER.search(sentence)
+        pos = sentence.lower().find(kw.lower())
+        return bool(ex) and pos > ex.start()
+
     must, nice = [], []
     for kw in dict.fromkeys(str(k).strip() for k in keywords or [] if str(k).strip()):
         mentions = [(s, n) for s, n in lines if keyword_present(kw, s)]
-        if mentions and all(n or _NICE_MARKERS.search(s) for s, n in mentions):
+        if mentions and all(soft(s, n, kw) for s, n in mentions):
             nice.append(kw)
         else:
             must.append(kw)
+    for group in keyword_alternative_groups(must + nice, jd_text):
+        in_must = [k for k in group if k in must]
+        if len(in_must) < 2:
+            continue
+        owned = [k for k in in_must if master_text and keyword_present(k, master_text, allow_aliases=True)]
+        keep = owned[0] if owned else max(
+            in_must, key=lambda k: (sum(1 for s, n in lines if keyword_present(k, s) and not n), -in_must.index(k)))
+        for k in in_must:
+            if k != keep:
+                must.remove(k)
+                nice.append(k)
     return {"must_have": must, "nice_to_have": nice}
 
 
@@ -102,15 +171,29 @@ THEMES = [
     ("Putting AI/ML into production",
      r"(?:llm|ai|ml|genai|generative ai|machine learning)[- ]powered|deploy\w* (?:ml|models?|llms?)|mlops|model (?:serving|deployment|evaluation|monitoring)|llm evaluation",
      r"\bmodels?\b|\bllms?\b|inference|evaluation|mlops|deployed[^.]{0,40}model|rag\b|retrieval"),
+    # Themes for non-engineering roles, so the same pipeline serves any profession.
+    ("Customer, client or patient outcomes",
+     r"\b(?:customer|client|patient|guest|student)s?\b (?:relationships?|satisfaction|success|experience|care|outcomes|retention)|account management",
+     r"\b(?:customers?|clients?|patients?|guests?|students?|accounts?)\b|retention|satisfaction|\bnps\b|\bcsat\b"),
+    ("Revenue and growth",
+     r"\brevenue\b|\bquotas?\b|sales targets?|business development|new business|grow (?:the )?(?:book|pipeline|territory|accounts)",
+     r"revenue|\$\d|quota|\bsales\b|\bgrew\b|pipeline|\bdeals?\b|bookings|territory"),
+    ("Process improvement and efficiency",
+     r"process improvement|continuous improvement|\blean\b|six sigma|improve (?:processes|workflows|efficiency)|operational efficiency",
+     r"\breduced\b|\bcut\b|faster|efficien|streamlin|process|saved|automat"),
+    ("Budget and financial management",
+     r"\bbudgets?\b|cost control|\bp&l\b|forecasting|financial (?:planning|reporting)",
+     r"budget|\$\d|\bcosts?\b|p&l|forecast|savings?"),
     ("Testing and engineering quality",
      r"code reviews?|testing|test[- ]driven|unit tests|engineering best practices|code quality",
      r"code reviews?|\btests?\b|testing|ci/cd|reviewed|test coverage"),
 ]
 
 
-def extract_core_themes(jd_text: str, limit: int = MAX_THEMES) -> list[str]:
-    """3-6 main responsibilities of the job, ranked by how often the JD stresses them."""
-    text = jd_text or ""
+def extract_core_themes(jd_text: str, limit: int = MAX_THEMES, company: str = "") -> list[str]:
+    """3-6 main responsibilities of the job, ranked by how often the JD stresses them.
+    Read from the job content only (no company name, benefits or legal text)."""
+    text = jd_core_text(jd_text or "", company)
     scored = []
     for i, (name, jd_pat, _) in enumerate(THEMES):
         hits = len(re.findall(jd_pat, text, re.I))
@@ -172,9 +255,13 @@ def new_claims(master: dict, final: dict) -> list[dict]:
     return claims
 
 
+_RANGE = re.compile(r"(\d[\d,]*)\s*[-–]\s*(\d[\d,]*)")
+
+
 def bullets_with_too_many_numbers(final: dict) -> list[str]:
+    # A range like "20-40" is one figure, not two.
     return [str(b) for e in (final.get("experience") or []) if isinstance(e, dict)
-            for b in (e.get("bullets") or []) if len(_numbers_in(str(b))) > MAX_NUMBERS_PER_BULLET]
+            for b in (e.get("bullets") or []) if len(_numbers_in(_RANGE.sub(r"\1", str(b)))) > MAX_NUMBERS_PER_BULLET]
 
 
 # ── Keyword stuffing ─────────────────────────────────────────────────────────
@@ -304,8 +391,14 @@ def prose_word_count(resume: dict) -> int:
     return len(" ".join(parts).split())
 
 
-def _bullet_relevance(bullet: str, must: list[str], nice: list[str], theme_patterns: list[str]) -> int:
+def _bullet_relevance(bullet: str, must: list[str], nice: list[str], theme_patterns: list[str],
+                      master_bullets: Optional[list[str]] = None) -> int:
     score = 3 * sum(1 for k in must if keyword_present(k, bullet))
+    # The candidate's own work, rewritten, outranks a generic keyword bullet:
+    # it is what makes the resume believable and what they can talk about.
+    if master_bullets:
+        g = bullet_grounding(bullet, master_bullets)
+        score += 6 if g >= 0.4 else (3 if g >= GROUNDING_MIN else -3)
     score += sum(1 for k in nice if keyword_present(k, bullet))
     score += 2 * sum(1 for p in theme_patterns if re.search(p, bullet, re.I))
     score += 2 if _numbers_in(bullet) else 0  # measurable bullets are worth keeping
@@ -347,7 +440,9 @@ def trim_bullets(final: dict, master: dict, must: list[str], nice: list[str], th
         bl = role.get("bullets") or []
         if len(bl) <= floor:
             return False
-        ranked = sorted(range(len(bl)), key=lambda i: (_bullet_relevance(str(bl[i]), must, nice, theme_patterns), -i))
+        pos = next(i for i, e in enumerate(roles) if e is role)
+        mb = [str(b) for b in (master_roles[pos].get("bullets") or [])] if pos < len(master_roles) else []
+        ranked = sorted(range(len(bl)), key=lambda i: (_bullet_relevance(str(bl[i]), must, nice, theme_patterns, mb), -i))
         for i in ranked:
             if not protected(role, i):
                 dropped.append(str(bl[i]))
@@ -382,3 +477,313 @@ def summary_names_target(summary: str, role: str) -> bool:
         return True
     s = (summary or "").lower()
     return any(re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", s) for w in words)
+
+
+# ── Human credibility: grounded rewrites, not invented or copied ones ─────────
+# The tailored resume is a CONVERSION of the master resume toward the job: every
+# bullet should still be recognisably the candidate's own work (their systems,
+# data, domain and numbers) re-angled in the job's language. These checks catch
+# the patterns recruiters read as bluffing: bullets with no root in the master,
+# sentences lifted from the JD, vague "supported / participated" filler, the
+# master's real numbers disappearing, and tense flipping inside one role.
+
+# Sections of a posting that describe the employer, pay or legal policy rather
+# than the job. Themes are read from the job content only, so a company called
+# "Harbor Compliance" or an EEO paragraph does not become a "compliance" theme.
+_BOILERPLATE_HEADING = re.compile(
+    r"^\s*(accommodations?|compensation|salary|pay (?:range|transparency)|benefits|perks|what we offer|"
+    r"equal (?:employment )?opportunity|eeo\b|notice regarding|privacy|disclaimer|legal|"
+    r"about (?:us|the company|our company)|who we are|our (?:values|mission|story)|why (?:join|work)|"
+    r"life at|working at|great place to work|the pay range)", re.I)
+_JOB_HEADING = re.compile(
+    r"^\s*(key )?(responsibilities|requirements|qualifications|what you('ll| will)|you will|you have|"
+    r"skills|nice[- ]to[- ]haves?|preferred|must[- ]haves?|about (?:the|this) (?:role|job|team|position)|the role)", re.I)
+_BOILERPLATE_LINE = re.compile(
+    r"equal opportunity employer|discriminat|reasonable accommodation|salary range|base salary|401\(k\)|"
+    r"pay transparency|protected (?:by law|veteran)|background check|e-verify|opt out", re.I)
+
+
+def jd_core_text(jd_text: str, company: str = "") -> str:
+    """The job content of a posting: boilerplate sections and lines dropped, and
+    the company's own name removed (its words are not job requirements)."""
+    out, skipping = [], False
+    for raw in (jd_text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        short = len(line) <= 70
+        if short and _BOILERPLATE_HEADING.search(line):
+            skipping = True
+            continue
+        if short and _JOB_HEADING.search(line):
+            skipping = False
+        if skipping or _BOILERPLATE_LINE.search(line):
+            continue
+        out.append(line)
+    text = "\n".join(out)
+    name = (company or "").strip()
+    if len(name) > 2:
+        text = re.sub(re.escape(name), " ", text, flags=re.I)
+    return text
+
+
+_STOP = set("""a an the and or of to in on for with by at from into over across via as is are was were be been
+this that these those it its their our your his her them they we you i using used use while within per than then
+so such also more most both each all any new data""".split())
+
+
+def _content_words(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9][a-z0-9+#./-]*", (text or "").lower())
+    out = set()
+    for w in words:
+        w = w.strip("./-")
+        if len(w) < 3 or w in _STOP or re.fullmatch(r"[\d.,%+-]+", w):
+            continue
+        # crude stem so "pipelines"/"pipeline" and "monitored"/"monitor" meet
+        for suf in ("ings", "ing", "ies", "ed", "es", "s"):
+            if w.endswith(suf) and len(w) - len(suf) >= 4:
+                w = w[: -len(suf)]
+                break
+        out.add(w)
+    return out
+
+
+def bullet_grounding(bullet: str, master_bullets: list[str]) -> float:
+    """Share of a bullet's content words found in the most similar master bullet
+    of the same role (1.0 = a light rewrite, ~0 = nothing of the original left)."""
+    words = _content_words(bullet)
+    if not words or not master_bullets:
+        return 0.0
+    best = max(len(words & _content_words(m)) / len(words) for m in master_bullets)
+    return round(best, 2)
+
+
+GROUNDING_MIN = 0.2   # below this a bullet has no visible root in the master role
+
+
+def _role_pairs(master: dict, final: dict):
+    m_roles = [e for e in (master.get("experience") or []) if isinstance(e, dict)]
+    f_roles = [e for e in (final.get("experience") or []) if isinstance(e, dict)]
+    for i, e in enumerate(f_roles):
+        m = m_roles[i] if i < len(m_roles) else {}
+        yield e, [str(b) for b in (m.get("bullets") or [])]
+
+
+def ungrounded_bullets(master: dict, final: dict) -> list[dict]:
+    """Bullets that keep nothing of the candidate's real work in that role: no
+    shared systems/data/domain words and none of the master's numbers."""
+    out = []
+    for e, mb in _role_pairs(master or {}, final):
+        if not mb:
+            continue
+        m_nums = {_norm_number(t) for b in mb for t in _numbers_in(b)}
+        for b in e.get("bullets") or []:
+            b = str(b)
+            if any(_norm_number(t) in m_nums for t in _numbers_in(b)):
+                continue
+            g = bullet_grounding(b, mb)
+            if g < GROUNDING_MIN:
+                out.append({"company": e.get("company", ""), "bullet": b, "grounding": g})
+    return out
+
+
+def dropped_master_numbers(master: dict, final: dict) -> list[dict]:
+    """Real numbers (scale, counts, results) a role had in the master resume that
+    the tailored version of that role no longer shows anywhere."""
+    out = []
+    for e, mb in _role_pairs(master or {}, final):
+        have = {_norm_number(t) for b in (e.get("bullets") or []) for t in _numbers_in(str(b))}
+        have |= {_norm_number(t) for t in _numbers_in(str(final.get("summary") or ""))}
+        lost = []
+        for b in mb:
+            for t in _numbers_in(b):
+                if _norm_number(t) not in have and t not in lost:
+                    lost.append(t)
+        if lost:
+            out.append({"company": e.get("company", ""), "numbers": lost,
+                        "bullets": [b for b in mb if any(t in b for t in lost)]})
+    return out
+
+
+def copied_jd_phrases(final: dict, jd_text: str, master: Optional[dict] = None, n: int = 5) -> list[dict]:
+    """Summary/bullets that reuse a run of n+ words straight from the job posting
+    (and not from the candidate's own master resume). Recruiters notice their own
+    posting read back to them."""
+    def toks(t):
+        return re.findall(r"[a-z0-9][a-z0-9+#/-]*", (t or "").lower())
+
+    def grams(ws, k):
+        return {" ".join(ws[i:i + k]) for i in range(len(ws) - k + 1)}
+
+    jd_toks = toks(jd_text)
+    if len(jd_toks) < n:
+        return []
+    own_toks = toks(resume_json_text(master or {})) if master else []
+    items = [("Summary", str(final.get("summary") or ""))]
+    for e in final.get("experience") or []:
+        if isinstance(e, dict):
+            items += [(e.get("company", ""), str(b)) for b in (e.get("bullets") or [])]
+    out = []
+    for where, text in items:
+        ws = toks(text)
+        # A verbatim run of n words, or two separate (n-1)-word runs: the second
+        # catches lightly reworded copies ("organized into clear staging...").
+        found = []
+        for k, need in ((n, 1), (n - 1, 2)):
+            hits = [g for g in grams(ws, k) if g in grams(jd_toks, k) and g not in grams(own_toks, k)
+                    and sum(1 for w in g.split() if w not in _STOP) >= 3]
+            if len(hits) >= need:
+                found = hits
+                break
+        if found:
+            out.append({"company": where, "bullet": text, "phrase": max(found, key=len)})
+    return out
+
+
+_VAGUE = [
+    (re.compile(r"^(?:supported|assisted|helped|participated|contributed|involved)\b", re.I),
+     "opens with a supporting-role verb; say what you built or owned"),
+    (re.compile(r"\b(?:systems?|platforms?|tools?|technologies|solutions?) like\b", re.I),
+     "names tools as examples ('systems like X') instead of what you did with them"),
+    (re.compile(r"\b(?:such as|e\.g\.|familiarity with|exposure to|experience with)\b", re.I),
+     "reads like the job posting, not like work you did"),
+    (re.compile(r"\b(?:copilot|claude|chatgpt|gpt-?\d?|ai tools?)\b[^.]{0,40}\b(?:tasks|work|productivity|output)\b", re.I),
+     "AI-tool mention with no concrete use or result"),
+    (re.compile(r"\b(?:various|multiple|several) (?:stakeholders|teams|tasks|projects)\b", re.I),
+     "vague plural instead of who or what specifically"),
+]
+
+
+def vague_bullets(final: dict) -> list[dict]:
+    out = []
+    for e in final.get("experience") or []:
+        if not isinstance(e, dict):
+            continue
+        for b in e.get("bullets") or []:
+            for pat, why in _VAGUE:
+                if pat.search(str(b)):
+                    out.append({"company": e.get("company", ""), "bullet": str(b), "why": why})
+                    break
+    return out
+
+
+# Tense: one tense per role. A role mixing "Apply…/Run…" with "Built…/Authored…"
+# reads as pasted together. Mixed roles are normalised to past tense.
+_IRREGULAR_PAST = {
+    "build": "built", "run": "ran", "lead": "led", "write": "wrote", "make": "made", "drive": "drove",
+    "cut": "cut", "set": "set", "grow": "grew", "take": "took", "keep": "kept", "hold": "held",
+    "bring": "brought", "teach": "taught", "sell": "sold", "find": "found", "win": "won", "give": "gave",
+    "send": "sent", "spend": "spent", "begin": "began", "rebuild": "rebuilt", "rewrite": "rewrote",
+    "oversee": "oversaw", "undertake": "undertook", "split": "split", "put": "put",
+}
+_PRESENT_VERBS = set(_IRREGULAR_PAST) | set("""own apply implement tune share design develop deliver maintain manage
+create migrate model monitor automate optimize optimise integrate partner collaborate support define document
+ingest transform deploy architect engineer establish standardize standardise reduce improve increase scale
+mentor review test validate secure govern orchestrate schedule configure enable provide produce analyze analyse
+author ship launch triage resolve investigate refactor consolidate unify publish expose serve load extract
+prototype evaluate plan coordinate translate train streamline handle guide track report""".split())
+_PAST_IRREGULAR_SET = set(_IRREGULAR_PAST.values())
+_DOUBLE_FINAL = {"plan", "ship", "scan", "map", "tag", "log", "drop", "stop", "step", "plug"}
+
+
+def _past_of(verb: str) -> str:
+    v = verb.lower()
+    if v in _IRREGULAR_PAST:
+        p = _IRREGULAR_PAST[v]
+    elif v.endswith("e"):
+        p = v + "d"
+    elif re.search(r"[^aeiou]y$", v):
+        p = v[:-1] + "ied"
+    elif v in _DOUBLE_FINAL:
+        p = v + v[-1] + "ed"
+    else:
+        p = v + "ed"
+    return p[0].upper() + p[1:] if verb[:1].isupper() else p
+
+
+def _opener_tense(sentence: str) -> str:
+    m = re.match(r"\s*([A-Za-z]+)", sentence or "")
+    if not m:
+        return ""
+    w = m.group(1).lower()
+    if w in _PRESENT_VERBS:
+        return "present"
+    if w.endswith("ed") or w in _PAST_IRREGULAR_SET:
+        return "past"
+    return ""
+
+
+def _sentences(bullet: str) -> list[str]:
+    return re.split(r"(?<=[.;])\s+(?=[A-Z])", str(bullet or "").strip())
+
+
+def mixed_tense_roles(final: dict) -> list[str]:
+    out = []
+    for e in final.get("experience") or []:
+        if not isinstance(e, dict):
+            continue
+        tenses = {_opener_tense(s) for b in (e.get("bullets") or []) for s in _sentences(b)} - {""}
+        if len(tenses) > 1:
+            out.append(e.get("company", ""))
+    return out
+
+
+def normalize_tense(final: dict) -> dict:
+    """Rewrite present-tense openers to past tense in any role that mixes tenses."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    mixed = set(mixed_tense_roles(out))
+    for e in out.get("experience") or []:
+        if not isinstance(e, dict) or e.get("company", "") not in mixed:
+            continue
+        fixed = []
+        for b in e.get("bullets") or []:
+            parts = []
+            for s in _sentences(b):
+                m = re.match(r"(\s*)([A-Za-z]+)(.*)", s, re.S)
+                if m and _opener_tense(s) == "present":
+                    s = m.group(1) + _past_of(m.group(2)) + m.group(3)
+                parts.append(s)
+            fixed.append(" ".join(parts))
+        e["bullets"] = fixed
+    return out
+
+
+def summary_claims_unheld_title(summary: str, role: str, master: dict) -> str:
+    """If the summary presents the candidate AS the target role (a title they have
+    never held), return their real most-recent title; else "". Bridging is fine
+    ("Data Engineer ... focused on analytics engineering"); claiming is not."""
+    role_l = (role or "").strip().lower()
+    titles = [str(e.get("title") or e.get("role") or "").strip() for e in (master.get("experience") or [])
+              if isinstance(e, dict)]
+    titles = [t for t in titles if t]
+    if not role_l or not titles or any(role_l in t.lower() or t.lower() in role_l for t in titles):
+        return ""
+    opening = " ".join(re.findall(r"[A-Za-z][\w&/+-]*", summary or "")[:8]).lower()
+    core = re.sub(r"^(senior|junior|lead|staff|principal|sr\.?|jr\.?)\s+", "", role_l)
+    if core and core in opening:
+        return titles[0]
+    return ""
+
+
+def swapped_tools(master: dict, final: dict, keywords: Optional[list[str]] = None) -> list[dict]:
+    """A rewrite that keeps a master bullet's story but swaps its real tool for a
+    different one ("dbt models in SQL" -> "models in Python"). That changes a fact
+    the candidate will be asked about."""
+    terms = list(dict.fromkeys([str(s).strip() for s in (master.get("skills") or []) if str(s).strip()]
+                               + [str(k).strip() for k in (keywords or []) if str(k).strip()]))
+    out = []
+    for e, mb in _role_pairs(master or {}, final):
+        for b in e.get("bullets") or []:
+            b = str(b)
+            best = max(mb, key=lambda m: len(_content_words(b) & _content_words(m)), default="")
+            if not best or bullet_grounding(b, [best]) < 0.4:
+                continue
+            removed = [t for t in terms if keyword_present(t, best) and not keyword_present(t, b)]
+            added = [t for t in terms if keyword_present(t, b) and not keyword_present(t, best)]
+            # "Spark SQL" -> "SQL" is a shortening, not a swap.
+            removed = [t for t in removed if not any(keyword_present(a, t) or keyword_present(t, a) for a in added)]
+            if removed and added:
+                out.append({"company": e.get("company", ""), "bullet": b, "master": best,
+                            "removed": removed, "added": added})
+    return out

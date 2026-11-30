@@ -11,8 +11,11 @@ Each finding says who can fix it:
                 template), so only an edit to the master resume changes it.
   - "you":      needs a decision from the candidate.
 
-Responsibilities, keywords and numbers added beyond the master resume are the
-owner's intended design. They are listed as interview-prep topics, never as issues.
+Keywords and numbers added beyond the master resume are the owner's intended
+design (the resume is converted to the job) and are listed as interview-prep
+topics, not issues. What IS an issue is a bullet that keeps none of the
+candidate's real work in that role, copies the job posting, or is vague filler:
+the conversion must be built from the master resume, not invented beside it.
 """
 from __future__ import annotations
 
@@ -50,7 +53,7 @@ TOOL_ERA = {
 }
 
 _SEVERITY_ORDER = {"blocker": 0, "warning": 1, "info": 2}
-_BELIEVABILITY = {"credibility", "facts", "keyword_stuffing", "new_claims", "length"}
+_BELIEVABILITY = {"credibility", "facts", "keyword_stuffing", "new_claims", "length", "grounding", "copied_jd", "vague"}
 
 
 def _year_span(dates: str) -> tuple[Optional[int], Optional[int]]:
@@ -137,6 +140,7 @@ def build_resume_report(
     platform: Any = None,
     docx_path: Optional[str] = None,
     jd_text: str = "",
+    company: str = "",
 ) -> dict[str, Any]:
     """Measure a tailored resume. Same inputs always give the same report.
 
@@ -150,9 +154,10 @@ def build_resume_report(
     resume = resume if isinstance(resume, dict) else {}
     base = base_resume or {}
     keywords = [str(k).strip() for k in (keywords or []) if str(k).strip()]
-    tiers = rr.split_keyword_tiers(keywords, jd_text) if jd_text else {"must_have": list(keywords), "nice_to_have": []}
+    tiers = (rr.split_keyword_tiers(keywords, jd_text, master_text=resume_json_text(base)) if jd_text
+             else {"must_have": list(keywords), "nice_to_have": []})
     must, nice = tiers["must_have"], tiers["nice_to_have"]
-    themes = rr.extract_core_themes(jd_text) if jd_text else []
+    themes = rr.extract_core_themes(jd_text, company=company) if jd_text else []
     profile = platform
     if profile is None or isinstance(profile, str):
         try:
@@ -196,6 +201,11 @@ def build_resume_report(
     if len(summary_kws) > rr.MAX_SUMMARY_KEYWORDS:
         add("warning", "keyword_stuffing", "pipeline",
             f"The summary lists {len(summary_kws)} job keywords (limit {rr.MAX_SUMMARY_KEYWORDS}); it reads as a tool list.")
+    real_title = rr.summary_claims_unheld_title(str(resume.get("summary") or ""), role, base) if base else ""
+    if real_title:
+        add("warning", "summary", "pipeline",
+            f"The summary presents you as '{role}', a title you have not held. Lead with your real title "
+            f"'{real_title}' and your years, then bridge to the role (e.g. '{real_title} with N years ..., focused on ...').")
     if role and resume.get("summary") and not rr.summary_names_target(resume.get("summary") or "", role):
         add("warning", "summary", "pipeline",
             f"The summary does not connect your background to the target role '{role}'.")
@@ -232,6 +242,32 @@ def build_resume_report(
         add("warning", "skills", "pipeline", "Duplicate skills: " + "; ".join(" / ".join(g) for g in dupes) + ".")
     if len(skills) > rr.MAX_SKILLS:
         add("warning", "skills", "pipeline", f"{len(skills)} skills listed (limit {rr.MAX_SKILLS}).")
+    # ── Human credibility: is this still the candidate's own work? ─────────────
+    ungrounded = rr.ungrounded_bullets(base, resume) if base else []
+    for ub in ungrounded:
+        add("warning", "grounding", "pipeline",
+            f"A bullet at {ub['company']} keeps nothing of your real work there (no shared system, data or number), "
+            f"so it reads as invented. Rebuild it from one of that role's master bullets: '{ub['bullet'][:100]}'")
+    for dn in (rr.dropped_master_numbers(base, resume) if base else []):
+        add("warning", "grounding", "pipeline",
+            f"Real numbers from your master resume at {dn['company']} were dropped ({', '.join(dn['numbers'])}). "
+            f"Put them back in the matching bullets: " + " | ".join(b[:110] for b in dn["bullets"][:3]))
+    copied = rr.copied_jd_phrases(resume, rr.jd_core_text(jd_text, company), base) if jd_text else []
+    for cp in copied:
+        add("warning", "copied_jd", "pipeline",
+            f"{'The summary' if cp['company'] == 'Summary' else 'A bullet at ' + cp['company']} repeats the job posting word for word "
+            f"('{cp['phrase']}'). Say what you did in your own words: '{cp['bullet'][:90]}'")
+    for sw in (rr.swapped_tools(base, resume, keywords) if base else []):
+        add("warning", "grounding", "pipeline",
+            f"A rewrite at {sw['company']} swapped your real {', '.join(sw['removed'])} for {', '.join(sw['added'])}, "
+            f"which changes a fact. Keep {', '.join(sw['removed'])} and add the new tool alongside only if it fits: "
+            f"master '{sw['master'][:90]}' -> '{sw['bullet'][:90]}'")
+    vague = rr.vague_bullets(resume)
+    for vb in vague:
+        add("warning", "vague", "pipeline", f"A bullet at {vb['company']} {vb['why']}: '{vb['bullet'][:100]}'")
+    for co in rr.mixed_tense_roles(resume):
+        add("warning", "writing_style", "pipeline", f"{co} mixes present and past tense across its bullets; use one tense per role.")
+
     claims = rr.new_claims(base, resume) if base else []
     if len(claims) > rr.MAX_NEW_NUMERIC_CLAIMS:
         add("warning", "new_claims", "pipeline",
@@ -287,6 +323,9 @@ def build_resume_report(
             "flags": sum(1 for f in uniq if f["category"] in _BELIEVABILITY),
             "era_flags": sum(1 for f in uniq if f["category"] == "credibility"),
             "stuffed_bullets": len(stuffed),
+            "ungrounded_bullets": len(ungrounded),
+            "copied_jd_phrases": len(copied),
+            "vague_bullets": len(vague),
             "new_numeric_claims": len(claims),
             "bullets_total": total_bullets,
             "bullets_by_role": [{"company": e.get("company", ""), "bullets": len(e.get("bullets") or []),
@@ -326,7 +365,8 @@ def report_as_text(report: dict) -> str:
                      f"core themes shown {cov.get('core_themes_shown')}")
     if bel:
         lines.append(f"Believability: {bel.get('flags', 0)} flag(s); era flags {bel.get('era_flags', 0)}, "
-                     f"stuffed bullets {bel.get('stuffed_bullets', 0)}, new numeric claims {bel.get('new_numeric_claims', 0)}, "
+                     f"stuffed bullets {bel.get('stuffed_bullets', 0)}, ungrounded bullets {bel.get('ungrounded_bullets', 0)}, "
+                     f"copied JD phrases {bel.get('copied_jd_phrases', 0)}, new numeric claims {bel.get('new_numeric_claims', 0)}, "
                      f"{bel.get('bullets_total')} bullets, {bel.get('prose_words')} words")
     if report.get("keywords_missing"):
         lines.append("Missing keywords: " + ", ".join(report["keywords_missing"]))

@@ -93,7 +93,10 @@ class TestSharedReport(unittest.TestCase):
         self.assertEqual(issues["credibility"]["fix"], "pipeline")         # LangChain in a 2015-2019 role
         self.assertEqual(issues["dates"]["fix"], "master")                 # current role lacks "Present"
         self.assertEqual(r1["interview_prep"], ["LangChain", "dbt"])       # added beyond master: prep, not issues
-        self.assertFalse(any("dbt" in f["issue"] and f["category"] != "keywords" for f in r1["findings"]))
+        # The added keyword itself is never an issue; a bullet with no root in the
+        # master role is (it reads as invented), whatever keyword it carries.
+        self.assertFalse(any("dbt" in f["issue"] and f["category"] not in ("keywords", "grounding") for f in r1["findings"]))
+        self.assertTrue(any(f["category"] == "grounding" and "Modeled 40 tables in dbt" in f["issue"] for f in r1["findings"]))
 
 
 class TestCleanupFixesEverythingTheAuditorFlags(unittest.TestCase):

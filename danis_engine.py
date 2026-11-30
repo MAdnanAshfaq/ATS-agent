@@ -27,13 +27,23 @@ from human_voice_audit import audit_resume_dict, load_ai_tells
 
 
 def _clean_json(text: str) -> str:
-    """Strip markdown code fences and extraneous text from LLM responses."""
+    """Strip markdown code fences and extraneous text from LLM responses, returning
+    the first complete JSON object or array (models sometimes append a second
+    value or prose after it, which json.loads rejects as "Extra data")."""
     text = re.sub(r'^```(?:json)?\s*', '', text.strip(), flags=re.MULTILINE)
-    text = re.sub(r'\s*```$', '', text.strip(), flags=re.MULTILINE)
+    text = re.sub(r'\s*```$', '', text.strip(), flags=re.MULTILINE).strip()
+    starts = [i for i in (text.find('{'), text.find('[')) if i >= 0]
+    if starts:
+        start = min(starts)
+        try:
+            _, end = json.JSONDecoder().raw_decode(text[start:])
+            return text[start:start + end]
+        except ValueError:
+            pass
     match = re.search(r'(\{[\s\S]*\})', text)
     if match:
         return match.group(1).strip()
-    return text.strip()
+    return text
 
 
 # Every cliché opener in data/ai_tells.json has a plain replacement here, so the
@@ -297,8 +307,10 @@ def run_writer_phase(
         profile = get_profile(profile)
 
     ai_tells = load_ai_tells()
-    cliche_list = ", ".join(ai_tells.get("cliche_openers", [])[:15])
-    banned_list = ", ".join(ai_tells.get("banned_words", [])[:15])
+    _openers = [w for w in ai_tells.get("cliche_openers", []) if w.endswith("ed")]
+    cliche_list = ", ".join(dict.fromkeys([w.capitalize() for w in _openers]
+                                          + ["Supported", "Assisted", "Helped", "Participated in", "Contributed to"]))
+    banned_list = ", ".join(ai_tells.get("banned_words", []))
 
     custom_section = ""
     if custom_bullets and custom_bullets.strip():
@@ -308,13 +320,16 @@ USER-SPECIFIED EXPERIENCE POINTS (MANDATORY TO INJECT INTO BULLETS):
 ===================================================================
 The user explicitly wants these accomplishments/responsibilities added into their recent experience:
 {custom_bullets.strip()}
-Weave these points into the candidate's recent work experience bullets, writing them in active engineering voice.
+Weave these points into the candidate's recent work experience bullets, writing them in an active, specific voice that fits the candidate's field.
 """
 
     context_section = ""
     if keyword_contexts:
         ctx_items = []
+        _must_set = set(must_have) if must_have is not None else None
         for kw, ctx in keyword_contexts.items():
+            if _must_set is not None and kw not in _must_set:
+                continue  # nice-to-have: Skills only, never pushed into bullets
             if ctx and ctx.strip():
                 ctx_items.append(f'- "{kw}": JD Context: "{ctx.strip()}"')
             else:
@@ -357,10 +372,21 @@ FIXED FACTS (copy exactly, never change, never add):
 - Education, degrees, schools, certifications, licences, awards, contact details: unchanged. Never add a certification or degree.
 - Total years of experience: as implied by the dates. Never state a larger number.
 
+HOW TO CONVERT (the most important rule):
+- This works for ANY profession (engineering, nursing, sales, finance, teaching, operations, design...). Use the vocabulary of the candidate's field and of this job, never another field's.
+- You are CONVERTING the candidate's real resume toward this job, not writing a new one. Every bullet you output is a rewrite of a specific master bullet from the SAME role: keep its real work, tools, people served, setting, scale and numbers, and re-angle it toward what this job cares about, in this job's vocabulary.
+- Attach a job keyword to real work that role already did, never to a generic new sentence. Examples of the move: an engineer's "built reporting tables for risk analysis" becomes "Modeled risk reporting tables as tested dbt models"; a nurse's "cared for 6 post-op patients per shift" becomes "Managed 6 post-op patients per shift, charting care plans in Epic"; a sales rep's "grew a 40-account territory" becomes "Grew a 40-account territory using Salesforce pipeline reviews".
+- Keep every relevant number and specific from the master (team sizes, patients, accounts, revenue, volumes, latencies, budgets, counts). Dropping them is what makes a resume sound generic.
+- Write a brand-new bullet only when no master bullet of that role can carry a must-have keyword, and even then build it from that company's real data, users and domain.
+- Domain fit: a tool goes where that company's business would plausibly use it. Do not put ERP, construction, finance or other industry systems at a company whose business is unrelated.
+- Seniority fit: senior roles own, design and lead. Never "supported the X team", "participated in", "assisted", "helped".
+- Never copy the job posting's sentences or phrases (no run of 5+ words from it). Describe the candidate's work in plain words.
+- AI tools (Copilot, Claude, ChatGPT): only when the job asks for them, at most one mention in the whole resume, tied to a concrete use and result (e.g. "drafted first-pass reports with ChatGPT and verified every figure"). Never "for <job> tasks".
+
 WHAT YOU WRITE:
 1. KEYWORD COVERAGE WITHOUT STUFFING.
-   - Every MUST-HAVE keyword appears VERBATIM (the JD's spelling) in at least one experience bullet or the summary. Where the master resume does not show one yet, write a responsibility in an existing role that shows hands-on use of it, matching how the JD context uses it.
-   - NICE-TO-HAVE keywords go in Skills. Put one in a bullet only if it fits naturally; never force it.
+   - Every MUST-HAVE keyword appears VERBATIM (the JD's spelling) in at least one experience bullet or the summary, placed into a converted master bullet as described above, matching how the JD context uses it.
+   - NICE-TO-HAVE keywords go in Skills only. Put one in a bullet or the summary only when the master resume already shows that tool or something it directly replaces; never claim a nice-to-have tool as work you did otherwise. Tools the hiring company merely uses (named in their intro) are not the candidate's experience.
    - At most {_rr.MAX_NEW_KEYWORDS_PER_BULLET} keywords the master resume does not already show per bullet. Never cram a list of tools into one bullet. If a role needs more, write one new, specific bullet for them in that role instead of stuffing existing ones.
 2. PLACEMENT that survives an interview:
    - Put each keyword in the role where it is most believable for that title, seniority, team and company domain. The most recent role carries most new technology.
@@ -370,14 +396,14 @@ WHAT YOU WRITE:
    - Each role tells ONE coherent story that fits its title and dates: what that team owned and what the candidate delivered. New responsibilities must fit that story.
    - Respect each role's "at most N bullets" limit in ROLES (at most {_rr.MAX_ADDED_BULLETS_PER_ROLE} more than the master; older roles get fewer). When a role is over its limit, drop or shorten the master bullets that matter least for THIS job.
    - Whole resume: at most {_rr.MAX_TOTAL_BULLETS} bullets and about {_rr.MAX_PROSE_WORDS} words of summary + bullets (two pages).
-   - Shape: strong past-tense verb + what you built or changed + the tool + the result. Present tense only for the current role.
+   - Shape: strong past-tense verb + what you built or changed + the tool + the result. Past tense for every bullet, including the current role (one tense across the resume).
    - Length varies on purpose: mix short bullets (10-14 words) with longer ones (20-28 words). Never more than 28 words.
-   - Numbers: about half the bullets carry one number. Reuse the master resume's numbers first; new numbers (at most {_rr.MAX_NEW_NUMERIC_CLAIMS} across the resume) must be modest and believable for the company's scale. Never more than one number per bullet. No invented budgets or headcounts beyond a small team you mentored.
+   - Numbers: reuse the master resume's real numbers in the bullets they came from, copied EXACTLY as written (keep ranges like "20-40" and signs like "100,000+"; never round, average or drop them). Do NOT invent metrics (percentages, accuracy rates, counts of pull requests, pipelines or tickets); at most {_rr.MAX_NEW_NUMERIC_CLAIMS} new numbers in the whole resume, and only ones that follow directly from the master. A bullet without a number is better than a made-up one. Never more than one number per bullet.
    - Vary openers: no verb starts more than 2 bullets in the whole resume.
    - Write what the candidate did, never the JD's wording about it: no "such as", "e.g.", "experience with", "familiarity with", "a tool like". Name the exact tool once, as used.
    - Keep the resume tight: add a new bullet only when no existing bullet can carry the keyword naturally.
-4. CORE THEMES: the job's main responsibilities are listed under CORE THEMES. Show each one in the summary or in a bullet of the two most recent roles, as something the candidate did (e.g. "owned the billing service end to end", "mentored 3 engineers", "worked with product managers on the roadmap").
-5. SUMMARY: 2-3 sentences, at most 60 words. Bridge the candidate's real background to the target role: name "{role}" (or its closest truthful equivalent), the real years of experience, and at most {_rr.MAX_SUMMARY_KEYWORDS} of the most important must-have keywords. Never a list of tools. No clichés.
+4. CORE THEMES: the job's main responsibilities are listed under CORE THEMES. Show each one through a converted master bullet of the two most recent roles (or the summary), as something the candidate really did with their own specifics, never by restating the JD.
+5. SUMMARY: 2-3 sentences, at most 60 words. Open with the candidate's real most-recent title (or field) and real years of experience, then bridge to "{role}" (pattern: "<real title> with <N> years in <real field>, focused on <what this role needs>: ..."). If the target role is the same as the real title, simply lead with it. Include one concrete fact from the master (domain, scale or a number) and at most 4 must-have keywords woven into a sentence about the work. Never a list of tools. Never treat the hiring company's name or industry words as the candidate's skills. No clichés.
 6. SKILLS: a flat list of short items (1-4 words each), no duplicates or synonyms of each other (not both "PostgreSQL" and "Postgres", not both "AWS" and "Amazon Web Services"); use the JD's spelling. Include the must-have and nice-to-have keywords. No sentences.
 
 VOICE:
@@ -387,6 +413,8 @@ VOICE:
 
 SELF-CHECK BEFORE ANSWERING:
 - Every MUST-HAVE keyword appears verbatim in a bullet or the summary (list where in "_keyword_placement").
+- Every bullet can be traced to a master bullet of the same role, keeps its real specifics, and copies no phrase from the job posting.
+- No bullet swaps the master's real tool for a different one (keep "dbt models in SQL" as dbt and SQL; add a tool beside it, never instead of it).
 - No bullet carries more than {_rr.MAX_NEW_KEYWORDS_PER_BULLET} new keywords; no role exceeds its bullet limit.
 - Every role from ROLES is present with its exact company, title and dates.
 - No bullet over 28 words; no verb opens more than 2 bullets.
@@ -411,14 +439,14 @@ OUTPUT: one JSON object, nothing else:
 MUST-HAVE KEYWORDS (each verbatim in a bullet or the summary):
 {json.dumps(must_list, ensure_ascii=False)}
 
-NICE-TO-HAVE KEYWORDS (Skills is enough; a bullet only if natural):
+NICE-TO-HAVE KEYWORDS (Skills only, unless the master already shows them):
 {json.dumps(nice_list, ensure_ascii=False)}
 
 CORE THEMES (show each in the summary or a recent-role bullet):
 {json.dumps(themes_list, ensure_ascii=False)}
 
-KEYWORDS THE MASTER RESUME DOES NOT SHOW YET (write new responsibilities for these):
-{json.dumps(missing_keywords, ensure_ascii=False)}
+MUST-HAVE KEYWORDS THE MASTER RESUME DOES NOT SHOW YET (attach each to a converted master bullet in the most believable role; nice-to-have ones stay in Skills):
+{json.dumps([k for k in missing_keywords if k in must_list], ensure_ascii=False)}
 
 HARD REQUIREMENTS FROM THE JD:
 {json.dumps(research_rubric.get("hard_requirements", []), ensure_ascii=False)}
@@ -615,6 +643,7 @@ def run_editor_phase(
     ats_profile: Any = None,
     jd_keywords: Optional[list[str]] = None,
     extra_findings: Optional[list[str]] = None,
+    base_resume: Optional[dict] = None,
 ) -> dict[str, Any]:
     """
     Role 4: Editor.
@@ -650,16 +679,29 @@ If a bullet crams too many new keywords, keep at most 2 in it and move the rest 
 If core themes are missing, rewrite the summary or a recent-role bullet to show them as something the candidate did.
 If there are too many new numbers, remove the least believable ones; never more than one number per bullet.
 If the summary does not name the target role, rewrite it to bridge the candidate's background to that role.
+The summary always opens with the candidate's REAL most recent title and years; never call the candidate by a title they have not held, never repeat the role name twice, and never pair a tool with a wrong verb (no "writes GitHub code").
 If keyword density ceiling was exceeded, replace redundant repetitions with pronouns or synonyms so total occurrences decrease.
+If a bullet "keeps nothing of your real work", rebuild it from the most related bullet of the SAME role in the MASTER RESUME below: keep the master's system, data, domain and numbers, and keep the job keyword it carried.
+If real master numbers were dropped, put them back into the matching bullets of that role.
+If a rewrite "swapped your real" tool for another, restore the master's tool in that bullet; a new tool may sit beside it only if it truly fits that work.
+If a line repeats the job posting word for word, rewrite it as what the candidate did, in plain words.
+If a bullet is vague ("supported", "participated in", "systems like X", AI tools "for tasks"), rewrite it as a specific thing the candidate built or owned, or fold its keyword into another bullet of that role.
 
 Return the fully corrected resume as valid JSON."""
+
+    master_block = ""
+    if base_resume:
+        master_roles = [{"company": e.get("company"), "bullets": e.get("bullets")}
+                        for e in (base_resume.get("experience") or []) if isinstance(e, dict)]
+        master_block = ("\nMASTER RESUME (the candidate's real work; source material for grounding fixes):\n"
+                        + json.dumps({"experience": master_roles}, ensure_ascii=False, separators=(',', ':')) + "\n")
 
     user_prompt = f"""AUDITOR FINDINGS TO FIX:
 {json.dumps(combined_to_fix or audit_findings, indent=2)}
 
 DRAFT RESUME TO EDIT:
 {json.dumps(cleaned_draft, ensure_ascii=False, separators=(',', ':'))}
-
+{master_block}
 Return the corrected JSON now."""
 
     from gemini_client import get_candidate_models, record_model_failure, record_model_success, extract_clean_text
@@ -750,7 +792,9 @@ These keywords are not yet in any bullet. Each must appear VERBATIM (exact spell
 {ctx_lines}
 
 Rules:
-- For each keyword, either rewrite the single most related existing bullet to include it, or add ONE new bullet to the most believable role. Never put more than 2 of these keywords in one bullet: prefer one new, specific bullet over cramming.
+- For each keyword, rewrite the single most related existing bullet to include it, keeping that bullet's real system, data, domain and numbers. Add ONE new bullet only if no bullet can carry it, built from that company's real data and domain. Never put more than 2 of these keywords in one bullet.
+- The tool must fit the company's business and the role's seniority. No "supported", "assisted", "participated in", no "systems like X".
+- Do not copy phrases from the job posting; describe the candidate's work.
 - Do not add a bullet to a role that already has 7 or more bullets; rewrite one of its weakest bullets instead.
 - Place each tool only in a role whose dates fit the era the tool was in common use; otherwise use the most recent role.
 - Use each technology correctly for how the JD context above uses it. Strong past-tense verb first, 10-28 words, at most one modest believable number.
@@ -924,9 +968,10 @@ def execute_danis_engine_pipeline(
     # Must-have keywords go in bullets; nice-to-have ones may sit in Skills only.
     # The report uses the same split, so "covered" means the same thing everywhere.
     import resume_rules as rr
-    tiers = rr.split_keyword_tiers(all_targets, jd_text)
+    from ats_scoring import resume_json_text as _rjt
+    tiers = rr.split_keyword_tiers(all_targets, jd_text, master_text=_rjt(base_resume or {}))
     must_have, nice_to_have = tiers["must_have"], tiers["nice_to_have"]
-    core_themes = rr.extract_core_themes(jd_text)
+    core_themes = rr.extract_core_themes(jd_text, company=company)
     log(4, "Keyword Tiers",
         f"{len(must_have)} must-have keyword(s) for bullets, {len(nice_to_have)} nice-to-have for Skills"
         + (f" ({', '.join(nice_to_have)})" if nice_to_have else "")
@@ -1160,7 +1205,7 @@ def execute_danis_engine_pipeline(
         skills (keeping the JD's spelling), cap the Skills list, and trim bullets
         to the per-role, total and length limits."""
         from ats_scoring import resume_prose_text
-        shaped, dropped = rr.trim_bullets(resume, base_resume, must_have, nice_to_have, core_themes)
+        shaped, dropped = rr.trim_bullets(rr.normalize_tense(resume), base_resume, must_have, nice_to_have, core_themes)
         skills = rr.dedupe_skills(shaped.get("skills") or [], jd_text)
         shaped["skills"] = rr.cap_skills(skills, all_targets, resume_prose_text(shaped))
         if dropped:
@@ -1174,13 +1219,13 @@ def execute_danis_engine_pipeline(
     # run here, and everything the pipeline is allowed to fix is fixed before
     # delivery, so a later audit does not rediscover it.
     from resume_report import build_resume_report
-    report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text)
+    report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
 
     def _must_gaps(rep: dict) -> int:
         return len([k for k in rep["keywords_missing"] if k in must_have]) + \
             len([k for k in rep["keywords_skills_only"] if k in must_have])
 
-    for gate_round in range(2):
+    for gate_round in range(3):
         fixable = [f for f in report["findings"] if f["fix"] == "pipeline"]
         if not fixable:
             break
@@ -1192,7 +1237,7 @@ def execute_danis_engine_pipeline(
             unstuffed, n_fixed = run_unstuff_phase(merged, base_resume, all_targets, must_have, role, core_themes)
             if n_fixed:
                 unstuffed = _shape(unstuffed)
-                un_report = build_resume_report(unstuffed, base_resume, all_targets, role, profile, jd_text=jd_text)
+                un_report = build_resume_report(unstuffed, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
                 if _must_gaps(un_report) <= _must_gaps(report) and un_report["counts"]["blocker"] <= report["counts"]["blocker"] \
                         and un_report["counts"]["pipeline_fixable"] < report["counts"]["pipeline_fixable"]:
                     merged, report = unstuffed, un_report
@@ -1201,7 +1246,8 @@ def execute_danis_engine_pipeline(
                     if not fixable:
                         break
         era_or_kw = [f["issue"] for f in fixable if f["category"] in
-                     ("credibility", "keywords", "core_themes", "keyword_stuffing", "new_claims", "summary")]
+                     ("credibility", "keywords", "core_themes", "keyword_stuffing", "new_claims", "summary",
+                      "grounding", "copied_jd", "vague")]
         if any("Low quantified impact" in f["issue"] for f in fixable):
             # Restore the candidate's REAL numbers first, before inventing any.
             real = [str(b) for e in (base_resume.get("experience") or []) if isinstance(e, dict)
@@ -1210,11 +1256,25 @@ def execute_danis_engine_pipeline(
                 era_or_kw.append("Too few bullets carry a number. Reuse these REAL numbers from the master resume in the "
                                  "matching bullets (same role) before adding any new number: " + " | ".join(real))
         edited = run_editor_phase(merged, [f["issue"] for f in fixable], client,
-                                  ats_profile=profile, jd_keywords=all_targets, extra_findings=era_or_kw)
+                                  ats_profile=profile, jd_keywords=all_targets, extra_findings=era_or_kw,
+                                  base_resume=base_resume)
         candidate = _shape(_merge_text_edits(merged, edited))
-        new_report = build_resume_report(candidate, base_resume, all_targets, role, profile, jd_text=jd_text)
+        new_report = build_resume_report(candidate, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
         lost_kw = len(new_report["keywords_missing"]) > len(report["keywords_missing"]) or \
             _must_gaps(new_report) > _must_gaps(report)
+        if lost_kw:
+            # The rewrite fixed credibility issues but dropped a must-have keyword:
+            # put the keyword back into the rewritten version rather than throwing
+            # the whole fix away (which would ship the invented/copied bullets).
+            before = set(_keywords_absent_from_prose(merged, must_have))
+            lost = [k for k in _keywords_absent_from_prose(candidate, must_have) if k not in before]
+            if lost:
+                log(5, "Final Quality Gate", f"Re-placing {len(lost)} keyword(s) the rewrite dropped: {', '.join(lost)}", status="working")
+                repaired = _shape(deterministic_voice_cleanup(
+                    run_keyword_weave_phase(candidate, lost, keyword_contexts=keyword_contexts, role=role, company=company)))
+                rep2 = build_resume_report(repaired, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
+                if _must_gaps(rep2) <= _must_gaps(report) and len(rep2["keywords_missing"]) <= len(report["keywords_missing"]):
+                    candidate, new_report, lost_kw = repaired, rep2, False
         improved = (new_report["counts"]["blocker"] <= report["counts"]["blocker"]
                     and new_report["counts"]["pipeline_fixable"] < report["counts"]["pipeline_fixable"])
         if improved and not lost_kw:
