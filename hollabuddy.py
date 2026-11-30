@@ -155,27 +155,16 @@ def chat_with_hollabuddy(
         {"reply": str, "action": dict|None, "suggested_followups": list[str]}
         On quota exhaustion: adds "error_code": "quota_exhausted" so the UI can show a banner.
     """
-    # --- Inject all user API keys into thread-local pool so gemini_client sees them ---
-    keys_arr = []
+    # --- Pin the user's provider keys (every provider, active one first) ---
     if user_settings:
-        raw_arr = user_settings.get("GEMINI_API_KEYS") or []
-        for itm in raw_arr:
-            k = (itm.get("key") or "").strip() if isinstance(itm, dict) else str(itm).strip()
-            if k and k not in keys_arr:
-                keys_arr.append(k)
-        for env_key in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"):
-            val = (user_settings.get(env_key) or "").strip()
-            if val and val not in keys_arr:
-                keys_arr.append(val)
-    if keys_arr:
-        from gemini_client import set_thread_gemini_keys
-        set_thread_gemini_keys(keys_arr)
+        from gemini_client import set_thread_llm_from_settings
+        set_thread_llm_from_settings(user_settings)
 
     # Verify at least one key is configured
     keys = get_all_gemini_keys()
     if not keys:
         return {
-            "reply": "I need a Gemini API key to chat! Please open **Settings** (⚙️ top right) and paste your free Google Gemini API key.",
+            "reply": "I need an AI provider key to chat! Open **Settings** (⚙️ top right) and add a key for Gemini, OpenAI, DeepSeek, Grok or Claude.",
             "suggested_followups": ["Open Settings"],
             "error_code": "no_api_key",
         }
@@ -418,18 +407,17 @@ def chat_with_hollabuddy(
         key_count = len(keys)
         if key_count > 1:
             quota_msg = (
-                f"⚠️ **All {key_count} of your Gemini API keys have hit Google's quota/rate limit** and cannot respond right now.\n\n"
+                f"⚠️ **All {key_count} of your AI provider keys have hit their quota/rate limit** and cannot respond right now.\n\n"
                 f"**What you can do:**\n"
                 f"- Add another API key in **Settings → API Keys** so the pool can switch to it.\n"
-                f"- Wait for Google's quota window to reset (free-tier requests reset hourly/daily).\n"
-                f"- Upgrade your Google AI Studio plan for higher limits."
+                f"- Wait for the provider's quota window to reset, or switch the active provider in Settings."
             )
         else:
             quota_msg = (
-                f"⚠️ **Your Gemini API key has hit Google's quota/rate limit**.\n\n"
+                f"⚠️ **Your AI provider key has hit its quota/rate limit**.\n\n"
                 f"**What you can do:**\n"
                 f"- Add more API keys in **Settings → API Keys** so the system can automatically switch between them.\n"
-                f"- Wait a moment for Google's quota window to reset."
+                f"- Wait a moment for the quota window to reset, or switch the active provider in Settings."
             )
         return {
             "reply": quota_msg,

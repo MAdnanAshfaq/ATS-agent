@@ -863,29 +863,18 @@ def humanize_text():
 
     # Mode 2: Built-in Gemini Anti-Detection Humanizer Engine
     from gemini_client import (
-        execute_with_failover, get_all_gemini_keys, set_thread_gemini_keys, clear_thread_gemini_keys,
+        execute_with_failover, get_all_gemini_keys, set_thread_llm_from_settings, clear_thread_gemini_keys,
         get_candidate_models, get_standard_genai_config, extract_clean_text,
         record_model_failure, record_model_success
     )
     user_settings = get_user_settings() if (current_user and current_user.is_authenticated and hasattr(current_user, 'data_dir')) else None
     if user_settings:
-        keys_arr = []
-        raw_arr = user_settings.get("GEMINI_API_KEYS") or []
-        for itm in raw_arr:
-            k = (itm.get("key") or "").strip() if isinstance(itm, dict) else str(itm).strip()
-            if k and k not in keys_arr:
-                keys_arr.append(k)
-        for env_key in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"):
-            val = (user_settings.get(env_key) or "").strip()
-            if val and val not in keys_arr:
-                keys_arr.append(val)
-        if keys_arr:
-            set_thread_gemini_keys(keys_arr)
+        set_thread_llm_from_settings(user_settings)
 
     keys = get_all_gemini_keys()
     if not keys:
         return jsonify({
-            "error": "GEMINI_API_KEY is not configured in Settings. Please add your free Google API key to use the built-in Humanizer."
+            "error": "No AI provider key is configured. Add a key in Settings to use the built-in Humanizer."
         }), 400
 
     try:
@@ -1117,31 +1106,19 @@ def gemini_key_health():
     if not force_refresh and cached and (time.time() - cached.get("ts", 0)) < 60:
         return jsonify(cached["data"])
 
-    # Collect configured keys in order (from dynamic list or legacy slots)
-    raw_keys = []
-    user_keys_arr = user_settings.get("GEMINI_API_KEYS") or []
-    if isinstance(user_keys_arr, list) and user_keys_arr:
-        for idx, item in enumerate(user_keys_arr):
-            if isinstance(item, dict):
-                k = (item.get("key") or "").strip()
-                lbl = (item.get("label") or "").strip() or f"Key {idx + 1}"
-                if k:
-                    raw_keys.append((lbl, k))
-            elif isinstance(item, str) and item.strip():
-                raw_keys.append((f"Key {idx + 1}", item.strip()))
+    # Collect every configured key across all providers, active provider first.
+    import llm_providers as _llmp
+    all_entries = _llmp.extract_llm_entries(user_settings)
+    active_prov = _llmp.active_provider(user_settings, all_entries)
+    entries = [e for e in all_entries if e["provider"] == active_prov] + \
+              [e for e in all_entries if e["provider"] != active_prov]
 
-    if not raw_keys:
-        for i, ek in enumerate(("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3")):
-            val = (user_settings.get(ek) or "").strip()
-            if val:
-                raw_keys.append((f"Key {i + 1}", val))
-
-    if not raw_keys:
+    if not entries:
         return jsonify({
             "ok": False,
             "keys": [],
             "active_index": 0,
-            "message": "No API keys configured. Open Settings to add your Gemini key."
+            "message": "No API keys configured. Open Settings to add a provider key."
         })
 
     def _ping_key(key: str) -> tuple[str, str]:
@@ -1223,15 +1200,25 @@ def gemini_key_health():
         return "error", "Unexpected error — try refreshing"
 
     key_results = []
-    for env_name, key in raw_keys:
+    for idx, entry in enumerate(entries):
+        key = entry["key"]
+        provider = entry["provider"]
+        prov_label = _llmp.PROVIDERS.get(provider, {}).get("label", provider)
+        name = entry.get("label") or f"{prov_label} key {idx + 1}"
         masked = (key[:6] + "..." + key[-4:]) if len(key) > 10 else "***"
-        status, label = _ping_key(key)
+        if provider == "gemini":
+            status, label = _ping_key(key)
+        else:
+            status, label = _llmp.ping(provider, key, entry.get("base_url", ""), entry.get("model", ""))
         key_results.append({
-            "env":    env_name,
-            "name":   env_name,
-            "masked": masked,
-            "status": status,
-            "label":  label,
+            "env":      name,
+            "name":     name,
+            "provider": provider,
+            "provider_label": prov_label,
+            "active":   provider == active_prov,
+            "masked":   masked,
+            "status":   status,
+            "label":    label,
         })
 
     any_ok       = any(k["status"] in ("ok", "transient") for k in key_results)
@@ -1289,20 +1276,59 @@ def settings():
         if not simplify_pw:
             simplify_pw = None
 
+        # ── Multi-provider keys (Gemini, OpenAI, DeepSeek, Grok, Claude, custom) ──
+        import llm_providers as _llmp
+        stored_all_keys = [e["key"] for e in _llmp.extract_llm_entries(stored_settings)] + stored_plain
+        incoming_llm = data.get("LLM_KEYS")
+        llm_entries = None
+        if isinstance(incoming_llm, list):
+            llm_entries = []
+            for item in incoming_llm:
+                if not isinstance(item, dict):
+                    continue
+                k = _unmask_secret((item.get("key") or "").strip(), stored_all_keys)
+                if not k:
+                    continue
+                llm_entries.append({
+                    "provider": _llmp.known_provider(item.get("provider")),
+                    "key": k,
+                    "label": (item.get("label") or "").strip(),
+                    "base_url": (item.get("base_url") or "").strip(),
+                    "model": (item.get("model") or "").strip(),
+                })
+            # Keep the legacy Gemini fields in sync so existing code and the Gemini
+            # health pinger still see the Gemini keys.
+            gem = [{"key": e["key"], "label": e["label"]} for e in llm_entries if e["provider"] == "gemini"]
+            cleaned_keys = gem
+            primary_k = gem[0]["key"] if gem else ""
+            secondary_k = gem[1]["key"] if len(gem) > 1 else ""
+        else:
+            # Older client that only sent GEMINI_API_KEYS — mirror those into LLM_KEYS.
+            llm_entries = [{"provider": "gemini", "key": e["key"], "label": e.get("label", ""),
+                            "base_url": "", "model": ""} for e in cleaned_keys]
+
+        active_provider = _llmp.known_provider(
+            data.get("ACTIVE_LLM_PROVIDER") or stored_settings.get("ACTIVE_LLM_PROVIDER") or "")
+
         updates = {
             "GEMINI_API_KEYS": cleaned_keys,
             "GEMINI_API_KEY": primary_k,
             "GEMINI_API_KEY_2": secondary_k,
+            "LLM_KEYS": llm_entries,
+            "ACTIVE_LLM_PROVIDER": active_provider,
             "SIMPLIFY_EMAIL": data.get("SIMPLIFY_EMAIL"),
             "SIMPLIFY_PASSWORD": simplify_pw,
             "HF_API_KEY": _unmask_secret(data.get("HF_API_KEY"), [stored_settings.get("HF_API_KEY") or ""]) if data.get("HF_API_KEY") else data.get("HF_API_KEY"),
             "COLAB_DETECTOR_URL": data.get("COLAB_DETECTOR_URL"),
         }
-        current_user.save_settings({k: v for k, v in updates.items() if v is not None})
+        # LLM_KEYS/ACTIVE_LLM_PROVIDER are always written (even when empty) so a
+        # removed key or a provider switch actually persists.
+        always = {"LLM_KEYS", "ACTIVE_LLM_PROVIDER"}
+        current_user.save_settings({k: v for k, v in updates.items() if v is not None or k in always})
         # Immediately invalidate 60-second health cache so UI reflects newly added keys instantly
         cache_key = f"_gemini_health_{getattr(current_user, 'username', 'anon')}"
         setattr(app, cache_key, None)
-        return jsonify({"success": True, "message": f"Saved {len(cleaned_keys)} Gemini API keys successfully"})
+        return jsonify({"success": True, "message": f"Saved {len(llm_entries)} key(s); active provider: {active_provider}."})
 
     env_vars = get_user_settings()
     stored_keys = env_vars.get("GEMINI_API_KEYS") or []
@@ -1322,10 +1348,30 @@ def settings():
         elif isinstance(item, str):
             masked_keys.append({"key": _mask_secret(item), "label": "", "masked": True})
 
+    # Multi-provider keys, masked. base_url/model are not secrets and pass through.
+    import llm_providers as _llmp
+    stored_entries = _llmp.extract_llm_entries(env_vars)
+    masked_llm = [{
+        "provider": e["provider"],
+        "key": _mask_secret(e["key"]),
+        "label": e.get("label", ""),
+        "base_url": e.get("base_url", ""),
+        "model": e.get("model", ""),
+        "masked": True,
+    } for e in stored_entries]
+    providers_meta = {pid: {
+        "label": p["label"], "kind": p["kind"], "key_hint": p.get("key_hint", ""),
+        "console": p.get("console", ""), "models": p.get("models", []),
+        "needs_base_url": pid == "custom",
+    } for pid, p in _llmp.PROVIDERS.items()}
+
     return jsonify({
         "GEMINI_API_KEYS": masked_keys,
         "GEMINI_API_KEY": _mask_secret(env_vars.get("GEMINI_API_KEY", "")),
         "GEMINI_API_KEY_2": _mask_secret(env_vars.get("GEMINI_API_KEY_2", "")),
+        "LLM_KEYS": masked_llm,
+        "ACTIVE_LLM_PROVIDER": _llmp.active_provider(env_vars, stored_entries),
+        "PROVIDERS": providers_meta,
         "SIMPLIFY_EMAIL": env_vars.get("SIMPLIFY_EMAIL", ""),
         "SIMPLIFY_PASSWORD": "",
         "SIMPLIFY_PASSWORD_SET": bool(env_vars.get("SIMPLIFY_PASSWORD")),
@@ -4120,7 +4166,8 @@ def _measured_report_for_chat(drafted_resume, base_resume, company, role, url, j
         docx_path = out_f
     return build_resume_report(drafted_resume, base_resume, keywords, role or (item or {}).get("role") or "",
                                platform=platform if platform and platform != "Safe Mode" else None,
-                               docx_path=docx_path, jd_text=job_text)
+                               docx_path=docx_path, jd_text=job_text,
+                               company=company or (item or {}).get("company") or "")
 
 
 @app.route("/api/analyze", methods=["POST"])
@@ -4151,20 +4198,9 @@ def analyze_job():
 
         # Explicitly isolate and inject user settings for current request
         user_settings = get_user_settings()
-        from gemini_client import set_thread_gemini_keys
-        user_gemini_keys = []
-        # Load ALL API keys from the GEMINI_API_KEYS array first (dynamic pool)
-        for item in (user_settings.get("GEMINI_API_KEYS") or []):
-            v = (item.get("key") or "").strip() if isinstance(item, dict) else str(item).strip()
-            if v and v not in user_gemini_keys:
-                user_gemini_keys.append(v)
-        # Also check legacy individual key slots
-        for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"):
-            val = (user_settings.get(k) or "").strip()
-            if val and val not in user_gemini_keys:
-                user_gemini_keys.append(val)
-        if user_gemini_keys:
-            set_thread_gemini_keys(user_gemini_keys)
+        # Pin every configured provider key (active provider first) to this request.
+        from gemini_client import set_thread_llm_from_settings
+        set_thread_llm_from_settings(user_settings)
 
         for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "SIMPLIFY_EMAIL", "SIMPLIFY_PASSWORD", "HF_API_KEY", "COLAB_DETECTOR_URL"):
             val = user_settings.get(k)
@@ -4749,20 +4785,9 @@ def generate_cover_letter_api():
         from cover_letter_generator import generate_cover_letter
 
         user_settings = get_user_settings()
-        from gemini_client import set_thread_gemini_keys
-        user_gemini_keys = []
-        # Load ALL API keys from the GEMINI_API_KEYS array first (dynamic pool)
-        for item in (user_settings.get("GEMINI_API_KEYS") or []):
-            v = (item.get("key") or "").strip() if isinstance(item, dict) else str(item).strip()
-            if v and v not in user_gemini_keys:
-                user_gemini_keys.append(v)
-        # Also check legacy individual key slots
-        for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"):
-            val = (user_settings.get(k) or "").strip()
-            if val and val not in user_gemini_keys:
-                user_gemini_keys.append(val)
-        if user_gemini_keys:
-            set_thread_gemini_keys(user_gemini_keys)
+        # Pin every configured provider key (active provider first) to this request.
+        from gemini_client import set_thread_llm_from_settings
+        set_thread_llm_from_settings(user_settings)
 
         from resume_builder import slugify
         folder_name = f"{slugify(company)}_{slugify(role)}"[:80]
@@ -5994,27 +6019,9 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
         except Exception as _restore_err:
             logging.warning(f"[Pipeline] Resume restore from DB failed: {_restore_err}")
 
-    # Configure thread-isolated Gemini keys for this user's execution
-    from gemini_client import set_thread_gemini_keys, clear_thread_gemini_keys
-    user_gemini_keys = []
-    keys_arr = _settings.get("GEMINI_API_KEYS") or []
-    if isinstance(keys_arr, list):
-        for item in keys_arr:
-            if isinstance(item, dict):
-                v = (item.get("key") or "").strip()
-            elif isinstance(item, str):
-                v = item.strip()
-            else:
-                v = ""
-            if v and v not in user_gemini_keys:
-                user_gemini_keys.append(v)
-
-    for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"):
-        val = (_settings.get(k) or "").strip()
-        if val and val not in user_gemini_keys:
-            user_gemini_keys.append(val)
-    if user_gemini_keys:
-        set_thread_gemini_keys(user_gemini_keys)
+    # Pin this user's provider keys (all providers, active first) to the pipeline thread.
+    from gemini_client import set_thread_llm_from_settings, clear_thread_gemini_keys
+    set_thread_llm_from_settings(_settings)
 
     # Inject user settings into environment as fallback
     if _settings.get("GEMINI_API_KEY"):
@@ -6464,9 +6471,8 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
         # ── Task A: Re-score rewritten resume against JD (Gemini API call) ──
         def _task_rescore():
             try:
-                from gemini_client import set_thread_gemini_keys
-                if user_gemini_keys:
-                    set_thread_gemini_keys(user_gemini_keys)
+                from gemini_client import set_thread_llm_from_settings
+                set_thread_llm_from_settings(_settings)
                 from llm_matcher import analyze_jd_and_resume_with_gemini
                 return analyze_jd_and_resume_with_gemini(jd_text, cleaned_resume)
             except Exception as e:
@@ -6545,9 +6551,8 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
         # ── Task C: Generate Cover Letter (Gemini API call) ──
         def _task_cover_letter():
             try:
-                from gemini_client import set_thread_gemini_keys
-                if user_gemini_keys:
-                    set_thread_gemini_keys(user_gemini_keys)
+                from gemini_client import set_thread_llm_from_settings
+                set_thread_llm_from_settings(_settings)
                 import time
                 time.sleep(1.2)  # Safe pace to respect 5 RPM burst limit
                 from cover_letter_generator import generate_cover_letter as _gen_cl
@@ -6626,6 +6631,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                     platform=getattr(ats_profile, "id", None),
                     docx_path=doc_path if after_eval.get("source") == "delivered_docx" else None,
                     jd_text=jd_text,
+                    company=company,
                 )
                 _c = final_report["counts"]
                 send_log(7, "Resume Report",

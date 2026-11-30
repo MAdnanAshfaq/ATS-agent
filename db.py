@@ -170,6 +170,8 @@ CREATE TABLE IF NOT EXISTS user_settings (
     simplify_password   TEXT DEFAULT '',
     hf_api_key          TEXT DEFAULT '',
     colab_url           TEXT DEFAULT '',
+    llm_keys            TEXT DEFAULT '[]',
+    active_llm_provider TEXT DEFAULT '',
     updated_at          TIMESTAMP DEFAULT NOW()
 );
 
@@ -217,8 +219,10 @@ def init_schema():
     try:
         with conn.cursor() as cur:
             cur.execute(SCHEMA_SQL)
-            # Ensure gemini_api_keys column exists in existing tables
+            # Ensure newer columns exist in previously-created tables
             cur.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS gemini_api_keys TEXT DEFAULT '[]';")
+            cur.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS llm_keys TEXT DEFAULT '[]';")
+            cur.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS active_llm_provider TEXT DEFAULT '';")
         conn.commit()
         logger.info("[DB] Schema initialized (tables verified)")
         return True
@@ -381,6 +385,7 @@ def db_get_settings(username: str) -> dict:
     defaults = {
         "GEMINI_API_KEY": "", "GEMINI_API_KEY_2": "",
         "GEMINI_API_KEYS": [],
+        "LLM_KEYS": [], "ACTIVE_LLM_PROVIDER": "",
         "SIMPLIFY_EMAIL": "", "SIMPLIFY_PASSWORD": "",
         "HF_API_KEY": "", "COLAB_DETECTOR_URL": "",
     }
@@ -393,7 +398,7 @@ def db_get_settings(username: str) -> dict:
             with conn.cursor() as cur:
                 try:
                     cur.execute(
-                        "SELECT gemini_api_key, gemini_api_key_2, simplify_email, simplify_password, hf_api_key, colab_url, gemini_api_keys FROM user_settings WHERE username = %s",
+                        "SELECT gemini_api_key, gemini_api_key_2, simplify_email, simplify_password, hf_api_key, colab_url, gemini_api_keys, llm_keys, active_llm_provider FROM user_settings WHERE username = %s",
                         (username,)
                     )
                     row = cur.fetchone()
@@ -409,6 +414,13 @@ def db_get_settings(username: str) -> dict:
                                 defaults["GEMINI_API_KEYS"] = json.loads(row[6])
                             except Exception:
                                 defaults["GEMINI_API_KEYS"] = []
+                        if len(row) > 7 and row[7]:
+                            try:
+                                defaults["LLM_KEYS"] = json.loads(row[7])
+                            except Exception:
+                                defaults["LLM_KEYS"] = []
+                        if len(row) > 8:
+                            defaults["ACTIVE_LLM_PROVIDER"] = row[8] or ""
                     return defaults
                 except Exception:
                     conn.rollback()
@@ -444,17 +456,23 @@ def db_save_settings(username: str, settings: dict) -> bool:
     is_bad = False
     try:
         keys_json = json.dumps(settings.get("GEMINI_API_KEYS", []))
+        llm_json = json.dumps(settings.get("LLM_KEYS", []))
         with conn.cursor() as cur:
-            # Guarantee column exists
-            try:
-                cur.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS gemini_api_keys TEXT DEFAULT '[]';")
-            except Exception:
-                conn.rollback()
+            # Guarantee columns exist
+            for col_sql in (
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS gemini_api_keys TEXT DEFAULT '[]';",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS llm_keys TEXT DEFAULT '[]';",
+                "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS active_llm_provider TEXT DEFAULT '';",
+            ):
+                try:
+                    cur.execute(col_sql)
+                except Exception:
+                    conn.rollback()
 
             cur.execute(
                 """
-                INSERT INTO user_settings (username, gemini_api_key, gemini_api_key_2, gemini_api_keys, simplify_email, simplify_password, hf_api_key, colab_url, updated_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO user_settings (username, gemini_api_key, gemini_api_key_2, gemini_api_keys, simplify_email, simplify_password, hf_api_key, colab_url, llm_keys, active_llm_provider, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (username) DO UPDATE SET
                     gemini_api_key   = EXCLUDED.gemini_api_key,
                     gemini_api_key_2 = EXCLUDED.gemini_api_key_2,
@@ -463,6 +481,8 @@ def db_save_settings(username: str, settings: dict) -> bool:
                     simplify_password= EXCLUDED.simplify_password,
                     hf_api_key       = EXCLUDED.hf_api_key,
                     colab_url        = EXCLUDED.colab_url,
+                    llm_keys         = EXCLUDED.llm_keys,
+                    active_llm_provider = EXCLUDED.active_llm_provider,
                     updated_at       = EXCLUDED.updated_at
                 """,
                 (
@@ -474,6 +494,8 @@ def db_save_settings(username: str, settings: dict) -> bool:
                     settings.get("SIMPLIFY_PASSWORD", ""),
                     settings.get("HF_API_KEY", ""),
                     settings.get("COLAB_DETECTOR_URL", ""),
+                    llm_json,
+                    settings.get("ACTIVE_LLM_PROVIDER", ""),
                     datetime.utcnow(),
                 )
             )

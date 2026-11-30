@@ -47,6 +47,90 @@ _THREAD_LOCAL = threading.local()
 # Global set of permanently revoked / invalid API keys (ONLY true API_KEY_INVALID errors)
 _DEAD_KEYS = set()
 
+import llm_providers as _llm
+
+
+# ── Multi-provider plan ───────────────────────────────────────────────────────
+# The app can use any provider (Gemini, OpenAI, DeepSeek, Grok, Claude, custom).
+# Everything below still speaks in terms of "keys" so the existing failover code
+# is unchanged; a "key" is now one entry in an attempt plan that can span
+# providers. The active provider's keys come first, then (for auto fallback) the
+# other configured providers' keys.
+def _settings_source() -> dict:
+    """Best-effort current settings: thread override, then the logged-in user."""
+    s = getattr(_THREAD_LOCAL, "llm_settings", None)
+    if s is not None:
+        return s
+    try:
+        from flask_login import current_user
+        if current_user and current_user.is_authenticated:
+            return current_user.get_settings() or {}
+    except Exception:
+        pass
+    return {}
+
+
+def _load_entries() -> List[dict]:
+    """Ordered provider key entries from the active source."""
+    entries = getattr(_THREAD_LOCAL, "llm_entries", None)
+    if entries is not None:
+        return list(entries)
+    thread_keys = getattr(_THREAD_LOCAL, "gemini_keys", None)
+    if thread_keys:
+        return [{"provider": "gemini", "key": k, "label": "", "base_url": "", "model": ""} for k in thread_keys]
+    settings = _settings_source()
+    entries = _llm.extract_llm_entries(settings)
+    if entries:
+        return entries
+    # Server/.env fallback: Gemini only.
+    load_dotenv(override=False)
+    env_keys: List[str] = []
+    for env_name in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_BACKUP_KEY", "GEMINI_KEY_2"):
+        val = os.getenv(env_name, "").strip()
+        for part in val.split(","):
+            p = part.strip()
+            if p and p not in env_keys:
+                env_keys.append(p)
+    return [{"provider": "gemini", "key": k, "label": "", "base_url": "", "model": ""} for k in env_keys]
+
+
+def get_active_provider() -> str:
+    """Which provider the user has toggled on (gemini by default)."""
+    p = getattr(_THREAD_LOCAL, "llm_provider", None)
+    if p:
+        return _llm.known_provider(p)
+    return _llm.active_provider(_settings_source(), _load_entries())
+
+
+def get_attempt_plan() -> List[dict]:
+    """Full ordered list of key entries to try: the active provider first, then
+    the other configured providers (auto fallback). Dead keys removed; keys whose
+    quota is cooling are moved to the end."""
+    entries = [e for e in _load_entries() if (e.get("key") or "").strip() and e["key"] not in _DEAD_KEYS]
+    active = get_active_provider()
+    primary = [e for e in entries if e["provider"] == active]
+    rest = [e for e in entries if e["provider"] != active]
+    ordered = primary + rest
+    if not ordered:
+        return []
+    now = time.time()
+    with _KEY_LOCK:
+        healthy = [e for e in ordered if now >= _KEY_COOLDOWNS.get(e["key"], 0)]
+        cooling = [e for e in ordered if now < _KEY_COOLDOWNS.get(e["key"], 0)]
+    return (healthy + cooling) if healthy else cooling
+
+
+def set_thread_llm_from_settings(settings: dict):
+    """Pin a user's full provider config to this thread (for background pipelines
+    that run without a Flask request context)."""
+    entries = _llm.extract_llm_entries(settings or {})
+    _THREAD_LOCAL.llm_entries = entries
+    _THREAD_LOCAL.llm_provider = _llm.active_provider(settings or {}, entries)
+    _THREAD_LOCAL.llm_settings = settings or {}
+    _THREAD_LOCAL.active_index = 0
+    if entries:
+        logger.info(f"[LLM Pool] Pinned {len(entries)} key(s); active provider: {_THREAD_LOCAL.llm_provider}.")
+
 
 def is_key_invalid_error(e: Exception) -> bool:
     """Return True ONLY if the error indicates a truly malformed/deleted/invalid API key."""
@@ -239,6 +323,14 @@ def get_candidate_models(base_models: List[str] = None) -> List[str]:
     Supports user preferred model override via GEMINI_MODEL env or settings.
     """
     if not base_models:
+        # Non-Gemini providers bring their own model list (entry model first).
+        try:
+            entry = get_active_entry()
+        except Exception:
+            entry = {"provider": "gemini"}
+        if entry.get("provider") != "gemini":
+            models = _llm.provider_models(entry["provider"], entry.get("model", ""))
+            return models or [entry.get("model") or ""]
         pref = os.getenv("GEMINI_MODEL", "").strip()
         models = [m for m in DEFAULT_MODELS_CASCADE if m not in DEPRECATED_MODELS]
         if pref and pref not in DEPRECATED_MODELS:
@@ -271,103 +363,45 @@ def set_thread_gemini_keys(keys: List[str]):
 
 
 def clear_thread_gemini_keys():
-    """Clear thread-local keys upon request/pipeline completion."""
-    if hasattr(_THREAD_LOCAL, "gemini_keys"):
-        del _THREAD_LOCAL.gemini_keys
-    if hasattr(_THREAD_LOCAL, "active_index"):
-        del _THREAD_LOCAL.active_index
+    """Clear thread-local keys/provider upon request/pipeline completion."""
+    for attr in ("gemini_keys", "llm_entries", "llm_provider", "llm_settings", "active_index"):
+        if hasattr(_THREAD_LOCAL, attr):
+            delattr(_THREAD_LOCAL, attr)
 
 
 def get_all_gemini_keys() -> List[str]:
+    """Keys to try, in order, across every configured provider (active first).
+
+    Kept under this name because the whole failover path is written in terms of
+    it; a "key" is now one entry in the multi-provider attempt plan.
     """
-    Extract all configured Gemini API keys with production-grade priority:
-    1. Thread-isolated keys (explicitly set for this user's running pipeline)
-    2. Active authenticated user's settings from NeonDB / session (current_user.get_settings())
-    3. Server-level environment fallback (.env)
-    """
-    raw_keys = []
-    # 1. Thread-local keys (highest precedence, safe for concurrent background pipelines)
-    thread_keys = getattr(_THREAD_LOCAL, "gemini_keys", None)
-    if thread_keys:
-        raw_keys = list(thread_keys)
-    else:
-        # 2. Active logged-in user's settings from NeonDB (production multi-user mode)
-        try:
-            from flask_login import current_user
-            if current_user and current_user.is_authenticated:
-                s = current_user.get_settings()
-                user_keys = []
-                # Support dynamic GEMINI_API_KEYS array of objects or strings
-                arr = s.get("GEMINI_API_KEYS") or []
-                if isinstance(arr, list):
-                    for item in arr:
-                        v = ""
-                        if isinstance(item, dict):
-                            v = (item.get("key") or "").strip()
-                        elif isinstance(item, str):
-                            v = item.strip()
-                        if v and v not in user_keys:
-                            user_keys.append(v)
+    return [e["key"] for e in get_attempt_plan()]
 
-                for k_name in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"):
-                    val = (s.get(k_name) or "").strip()
-                    if val:
-                        for part in val.split(","):
-                            clean_part = part.strip()
-                            if clean_part and clean_part not in user_keys:
-                                user_keys.append(clean_part)
-                if user_keys:
-                    raw_keys = user_keys
-        except Exception:
-            pass
 
-        # 3. Server fallback from environment / .env
-        if not raw_keys:
-            load_dotenv(override=False)
-            env_keys = []
-            primary = os.getenv("GEMINI_API_KEY", "").strip()
-            if primary:
-                for k in primary.split(","):
-                    clean_k = k.strip()
-                    if clean_k and clean_k not in env_keys:
-                        env_keys.append(clean_k)
+def _plan_index() -> int:
+    plan_len = len(get_attempt_plan()) or 1
+    if hasattr(_THREAD_LOCAL, "active_index"):
+        _THREAD_LOCAL.active_index %= plan_len
+        return _THREAD_LOCAL.active_index
+    global _ACTIVE_KEY_INDEX
+    _ACTIVE_KEY_INDEX %= plan_len
+    return _ACTIVE_KEY_INDEX
 
-            for env_name in ("GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_BACKUP_KEY", "GEMINI_KEY_2"):
-                val = os.getenv(env_name, "").strip()
-                if val and val not in env_keys:
-                    env_keys.append(val)
 
-            raw_keys = env_keys
-
-    # Filter out any keys that have thrown 403 PERMISSION_DENIED or API_KEY_INVALID
-    live_keys = [k for k in raw_keys if k not in _DEAD_KEYS]
-    if not live_keys:
-        return []
-
-    # Sort healthy keys first, quota-cooling keys last
-    now = time.time()
-    with _KEY_LOCK:
-        healthy = [k for k in live_keys if now >= _KEY_COOLDOWNS.get(k, 0)]
-        cooling = [k for k in live_keys if now < _KEY_COOLDOWNS.get(k, 0)]
-
-    return healthy + cooling if healthy else cooling
+def get_active_entry() -> dict:
+    """The provider key entry currently selected for this user/thread."""
+    plan = get_attempt_plan()
+    if not plan:
+        raise RuntimeError(
+            "No AI provider key found. Add a Gemini, OpenAI, DeepSeek, Grok or Claude "
+            "key in the Setup tab and toggle the one you want to use."
+        )
+    return plan[_plan_index()]
 
 
 def get_active_key() -> str:
-    """Return the currently selected Gemini API key for this user/thread."""
-    keys = get_all_gemini_keys()
-    if not keys:
-        raise RuntimeError(
-            "No Gemini API key found. Please enter your personal Gemini API key in the Setup tab."
-        )
-
-    if hasattr(_THREAD_LOCAL, "active_index"):
-        _THREAD_LOCAL.active_index = _THREAD_LOCAL.active_index % len(keys)
-        return keys[_THREAD_LOCAL.active_index]
-
-    global _ACTIVE_KEY_INDEX
-    _ACTIVE_KEY_INDEX = _ACTIVE_KEY_INDEX % len(keys)
-    return keys[_ACTIVE_KEY_INDEX]
+    """Return the currently selected API key (of the active provider entry)."""
+    return get_active_entry()["key"]
 
 
 def rotate_key(reason: str = "quota") -> str:
@@ -394,11 +428,20 @@ def rotate_key(reason: str = "quota") -> str:
     return new_key
 
 
-def get_gemini_client(force_rotate: bool = False, timeout_seconds: float = 30.0) -> genai.Client:
-    """Get a GenAI client initialized with active API key, v1beta endpoint, and fast failover retry limits."""
+def get_gemini_client(force_rotate: bool = False, timeout_seconds: float = 30.0):
+    """Return a client for the active provider entry.
+
+    For Gemini this is a real google-genai Client. For every other provider it is
+    a `CompatClient` that exposes the same `.models.generate_content(...)` surface
+    the call sites use, so nothing downstream needs to know which provider it is.
+    """
     if force_rotate:
         rotate_key(reason="manual request")
-    key = get_active_key()
+    entry = get_active_entry()
+    if entry["provider"] != "gemini":
+        return _llm.CompatClient(entry["provider"], entry["key"],
+                                 entry.get("base_url", ""), entry.get("model", ""))
+    key = entry["key"]
     timeout_ms = max(20000, int(timeout_seconds * 1000))
     try:
         http_opts = types.HttpOptions(

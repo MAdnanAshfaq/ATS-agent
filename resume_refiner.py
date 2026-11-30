@@ -230,19 +230,8 @@ def refine_tailored_resume(
         return current_resume, "No revision instructions provided."
 
     if user_settings:
-        keys_arr = []
-        raw_arr = user_settings.get("GEMINI_API_KEYS") or []
-        for itm in raw_arr:
-            k = (itm.get("key") or "").strip() if isinstance(itm, dict) else str(itm).strip()
-            if k and k not in keys_arr:
-                keys_arr.append(k)
-        for env_key in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3"):
-            val = (user_settings.get(env_key) or "").strip()
-            if val and val not in keys_arr:
-                keys_arr.append(val)
-        if keys_arr:
-            from gemini_client import set_thread_gemini_keys
-            set_thread_gemini_keys(keys_arr)
+        from gemini_client import set_thread_llm_from_settings
+        set_thread_llm_from_settings(user_settings)
 
     try:
         return _refine_tailored_resume_impl(
