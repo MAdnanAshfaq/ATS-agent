@@ -4124,6 +4124,22 @@ def hollabuddy_chat():
                 drafted_resume, base_resume, company, role, url, jd_text, pipeline_state, cached_user_history)
         except Exception as rep_err:
             logging.debug(f"[HollaBuddy] Could not build measured report: {rep_err}")
+
+    # "Is this a good fit / will it pass ATS / what are my chances / what's wrong?":
+    # the system reviews the current resume against the job AND fixes it, the same
+    # way the pipeline's final steps do, before HollaBuddy answers.
+    live_review_text, review_result = None, None
+    if drafted_resume and _is_review_question(message):
+        try:
+            review_result = _review_and_fix_for_chat(
+                drafted_resume, base_resume, company, role, url, jd_text, pipeline_state, cached_user_history,
+                user_settings, confirmed_text=_confirmations_in(message, history))
+            if review_result:
+                from recruiter_review import review_as_text
+                live_review_text = review_as_text(review_result)
+                measured_report = review_result.get("report_after") or measured_report
+        except Exception as rv_err:
+            logging.warning(f"[HollaBuddy] Review & fix failed: {rv_err}")
     res = chat_with_hollabuddy(
         message=message,
         history=history,
@@ -4134,16 +4150,49 @@ def hollabuddy_chat():
         user_settings=user_settings,
         application_history=application_history,
         measured_report=measured_report,
+        live_review=live_review_text,
     )
+    if review_result and review_result.get("changed"):
+        # Save the fixed resume and rebuild Word/PDF through the normal refine path.
+        rev = review_result.get("review") or {}
+        n_fixed = len(rev.get("fixed") or []) + len(review_result.get("rule_notes") or [])
+        res["action"] = {"type": "refine_resume", "params": {
+            "company": company, "role": role,
+            "instruction": "Apply HollaBuddy's review fixes",
+            "replacement_resume": review_result["resume"],
+            "change_summary": f"HollaBuddy review: {n_fixed} fix(es) applied after checking them against the system's rules.",
+        }}
+    if review_result and review_result.get("review"):
+        res["recruiter_review"] = review_result["review"]
     return jsonify({"success": True, **res})
 
 
-def _measured_report_for_chat(drafted_resume, base_resume, company, role, url, jd_text, pipeline_state, history):
-    """Build the deterministic resume report HollaBuddy must answer audits from.
+_REVIEW_Q = re.compile(
+    r"\b(good fit|fit for|right fit|ats|interview (?:chance|chances|probability|odds|likelihood)|probability|chances?|"
+    r"review (?:my|the|this)|(?:is|was) (?:my|the|this) resume|red flags?|what'?s wrong|what is wrong|problems?|issues?|"
+    r"weak(?:ness|nesses)?|improve|better|rate|score|ready to (?:apply|submit)|recruiter|hiring manager|credib\w*|padding|"
+    r"stuff(?:ed|ing)?|fix (?:it|this|the rest|everything|all))\b", re.I)
 
-    Keywords come from the stored list for this job (the same list the pipeline
-    used), so asking twice about the same resume gives the same findings."""
-    from resume_report import build_resume_report
+
+def _is_review_question(message: str) -> bool:
+    return bool(_REVIEW_Q.search(message or ""))
+
+
+_USED_TOOL = re.compile(r"\b(?:i|we)\s+(?:have\s+)?(?:used|use|worked with|built (?:\w+ ){0,3}(?:with|in|on)|ran|deployed|"
+                        r"administered|migrated (?:\w+ ){0,3}to)\b[^.?!\n]*", re.I)
+
+
+def _confirmations_in(message: str, history: list) -> str:
+    """What the candidate has said in this chat about tools they used: it counts
+    as confirming those tools, like the experience notes of a run."""
+    texts = [message or ""] + [str(t.get("content") or "") for t in (history or [])[-12:] if t.get("role") == "user"]
+    return "\n".join(m.group(0) for t in texts for m in _USED_TOOL.finditer(t))
+
+
+def _job_inputs_for_chat(company, role, url, jd_text, pipeline_state, history, base_resume):
+    """Keywords, job text, platform and delivered file for the job being discussed:
+    the stored list for this job (the one the pipeline used), so the same resume
+    always gets the same findings."""
     item = None
     co = (company or "").strip().lower()
     for h in history or []:
@@ -4160,14 +4209,65 @@ def _measured_report_for_chat(drafted_resume, base_resume, company, role, url, j
     if not keywords and isinstance(pipeline_state, dict):
         keywords = list(dict.fromkeys((pipeline_state.get("matched_keywords") or []) + (pipeline_state.get("missing_keywords") or [])))
     platform = (item or {}).get("ats_platform") or (pipeline_state or {}).get("ats_platform")
+    platform = platform if platform and platform != "Safe Mode" else None
     docx_path = None
     out_f = (item or {}).get("output_file") or ""
     if out_f and str(out_f).lower().endswith(".docx") and Path(out_f).exists():
         docx_path = out_f
-    return build_resume_report(drafted_resume, base_resume, keywords, role or (item or {}).get("role") or "",
-                               platform=platform if platform and platform != "Safe Mode" else None,
-                               docx_path=docx_path, jd_text=job_text,
-                               company=company or (item or {}).get("company") or "")
+    return {"keywords": keywords, "jd_text": job_text, "platform": platform, "docx_path": docx_path,
+            "role": role or (item or {}).get("role") or "", "company": company or (item or {}).get("company") or ""}
+
+
+def _review_and_fix_for_chat(drafted_resume, base_resume, company, role, url, jd_text, pipeline_state, history,
+                             user_settings, confirmed_text=""):
+    """Run the system's review & fix on the resume HollaBuddy is discussing."""
+    job = _job_inputs_for_chat(company, role, url, jd_text, pipeline_state, history, base_resume)
+    if not job["jd_text"] or not job["keywords"]:
+        return None
+    from gemini_client import set_thread_llm_from_settings, clear_thread_gemini_keys
+    from recruiter_review import review_and_fix
+    if user_settings:
+        set_thread_llm_from_settings(user_settings)
+    try:
+        return review_and_fix(drafted_resume, base_resume, jd_text=job["jd_text"], role=job["role"],
+                              company=job["company"], keywords=job["keywords"], platform=job["platform"],
+                              confirmed_text=confirmed_text)
+    finally:
+        clear_thread_gemini_keys()
+
+
+def _stored_job_keywords(company: str) -> list:
+    """The keyword list the pipeline used for this company's job, if saved."""
+    co = (company or "").strip().lower()
+    if not co:
+        return []
+    try:
+        if current_user.is_authenticated and db_layer.is_db_available():
+            for h in db_layer.db_get_history(current_user.username) or []:
+                if (h.get("company") or "").strip().lower() == co and h.get("target_keywords"):
+                    return list(h["target_keywords"])
+    except Exception as e:
+        logging.debug(f"[Refine] keyword lookup (DB) note: {e}")
+    try:
+        logs_dir = get_user_output_dir() / "logs"
+        for lf in sorted(logs_dir.glob("run_*.json"), key=lambda q: q.stat().st_mtime, reverse=True):
+            with open(lf, "r", encoding="utf-8") as jf:
+                ld = json.load(jf)
+            if (ld.get("company") or "").strip().lower() == co:
+                kws = ld.get("target_keywords") or (ld.get("missing_keywords", []) + ld.get("embedded_keywords", []))
+                if kws:
+                    return list(dict.fromkeys(kws))
+    except Exception as e:
+        logging.debug(f"[Refine] keyword lookup (logs) note: {e}")
+    return []
+
+
+def _measured_report_for_chat(drafted_resume, base_resume, company, role, url, jd_text, pipeline_state, history):
+    """Build the deterministic resume report HollaBuddy must answer audits from."""
+    from resume_report import build_resume_report
+    job = _job_inputs_for_chat(company, role, url, jd_text, pipeline_state, history, base_resume)
+    return build_resume_report(drafted_resume, base_resume, job["keywords"], job["role"], platform=job["platform"],
+                               docx_path=job["docx_path"], jd_text=job["jd_text"], company=job["company"])
 
 
 @app.route("/api/analyze", methods=["POST"])
@@ -5065,7 +5165,10 @@ def refine_resume_api():
     url = data.get("url", "").strip()
     direct_resume = data.get("current_resume")
 
-    if not instruction:
+    replacement_resume = data.get("replacement_resume")
+    if not isinstance(replacement_resume, dict) or not replacement_resume.get("experience"):
+        replacement_resume = None
+    if not instruction and not replacement_resume:
         return jsonify({"success": False, "error": "Please provide revision instructions."}), 400
 
     user_resume_path = get_user_resume_path()
@@ -5191,15 +5294,31 @@ def refine_resume_api():
 
         # 4. Call Refinement Engine
         user_settings = get_user_settings() if hasattr(current_user, 'data_dir') else None
-        refined_resume, change_summary = refine_tailored_resume(
-            current_resume=current_resume,
-            instruction=instruction,
-            base_resume=base_resume,
-            jd_text=jd_text,
-            company=company,
-            role=role,
-            user_settings=user_settings,
-        )
+        if replacement_resume:
+            # Already reviewed and checked against the system's rules (HollaBuddy review & fix).
+            refined_resume = replacement_resume
+            change_summary = data.get("change_summary") or "Applied HollaBuddy's review fixes."
+        else:
+            refined_resume, change_summary = refine_tailored_resume(
+                current_resume=current_resume,
+                instruction=instruction,
+                base_resume=base_resume,
+                jd_text=jd_text,
+                company=company,
+                role=role,
+                user_settings=user_settings,
+            )
+            # Every edit follows the same rules as the pipeline. What the candidate
+            # says in the instruction ("I used Snowflake at Strive") confirms tools.
+            try:
+                import resume_rules as _rr
+                _kws = _stored_job_keywords(company)
+                refined_resume, _notes = _rr.apply_system_rules(
+                    refined_resume, base_resume, keywords=_kws, jd_text=jd_text, confirmed_text=instruction)
+                if _notes:
+                    change_summary = f"{change_summary} System rules: {' '.join(dict.fromkeys(_notes))}"
+            except Exception as _rule_err:
+                logging.warning(f"[Refine] System rule pass note: {_rule_err}")
 
         # 5. Save updated tailored_resume.json
         with open(tailored_json_path, "w", encoding="utf-8") as f:

@@ -1350,3 +1350,76 @@ def strip_unconfirmed_tools(final: dict, master: dict, tools: list[str]) -> tupl
                 new_bl.append(b)
         e["bullets"] = new_bl
     return out, notes
+
+
+# ── One rule pass for every path that changes a resume ───────────────────────
+def restore_fixed_facts(final: dict, master: dict) -> tuple[dict, list[str]]:
+    """Company, title, dates and location of each role always come from the
+    master resume (matched by company, else by position)."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    m_roles = [e for e in (master.get("experience") or []) if isinstance(e, dict)]
+    notes = []
+    for i, e in enumerate(r for r in (out.get("experience") or []) if isinstance(r, dict)):
+        co = str(e.get("company") or "").strip().lower()
+        m = next((r for r in m_roles if co and str(r.get("company") or "").strip().lower() == co), None)
+        if m is None and i < len(m_roles):
+            m = m_roles[i]
+        if not m:
+            continue
+        for field, alt in (("company", None), ("title", "role"), ("dates", "date"), ("location", None)):
+            real = str(m.get(field) or (m.get(alt) if alt else "") or "").strip()
+            have = str(e.get(field) or "").strip()
+            if real and have != real:
+                if have:
+                    notes.append(f"Restored your real {field} '{real}' (was '{have}').")
+                e[field] = real
+                if field == "title" and "role" in e:
+                    e["role"] = real
+    return out, notes
+
+
+def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[str]] = None, jd_text: str = "",
+                       confirmed_text: str = "", tiers: Optional[dict] = None) -> tuple[dict, list[str]]:
+    """The deterministic fixes every resume gets, whichever path produced it (the
+    pipeline, the recruiter review, a HollaBuddy refine): clean edit debris, keep
+    unshown tools out of lines, replace placeholders with real master bullets,
+    drop duplicate bullets, never list an unheld credential, merge duplicate
+    skills and cap padding. Bullet trimming is left to the caller (a refine may
+    add bullets on request). Returns (resume, notes)."""
+    keywords = [str(k).strip() for k in (keywords or []) if str(k).strip()]
+    if tiers is None:
+        tiers = (split_keyword_tiers(keywords, jd_text, master_text=resume_json_text(master or {}),
+                                     confirmed_text=confirmed_text)
+                 if keywords and jd_text else {"must_have": keywords, "nice_to_have": []})
+    unshown = tiers.get("unconfirmed_tools") or []
+    skills_only = tiers.get("skills_only") or []
+    unheld = set(tiers.get("unheld_credentials") or [])
+    notes: list[str] = []
+
+    out = clean_resume_artifacts(normalize_tense(resume))
+    if master:
+        out, n = restore_fixed_facts(out, master)
+        notes += n
+        out, n = strip_unconfirmed_tools(out, master, unshown)
+        notes += list(dict.fromkeys(n))
+        out, n = repair_placeholders(out, master)
+        notes += n
+    out, dropped = drop_duplicate_bullets(out, keywords)
+    if dropped:
+        notes.append(f"Dropped {len(dropped)} bullet(s) that repeated another bullet of the same role.")
+    from ats_scoring import resume_prose_text
+    skills = [s for s in (out.get("skills") or []) if str(s) not in unheld]
+    # Required tools the candidate has not shown stay listed in Skills for the ATS scan.
+    for t in skills_only:
+        if not any(skill_keys(t) & skill_keys(str(s)) for s in skills):
+            skills.append(t)
+    out["skills"] = dedupe_skills(skills, jd_text)
+    if master:
+        out["skills"], padded = cap_unevidenced_skills(
+            out, master, list(tiers.get("must_have") or []) + list(tiers.get("nice_to_have") or []) + keywords,
+            exempt=skills_only)
+        if padded:
+            notes.append(f"Left {len(padded)} unbacked skill(s) out of Skills: {', '.join(padded)}.")
+    out["skills"] = cap_skills(out["skills"], keywords, resume_prose_text(out))
+    return out, notes

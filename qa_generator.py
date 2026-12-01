@@ -211,7 +211,9 @@ def answer_application_questions(
         experience_raw = [experience_raw]
     experience_snippet = json.dumps(experience_raw, indent=2, ensure_ascii=False)[:3500]
 
-    system_prompt = f"""You are Dani's Elite Senior Engineer Application Q&A Copilot.
+    from system_knowledge import brief as _brief
+    system_prompt = _brief("Application Q&A Copilot (answers are grounded in the master resume; never claim a tool, number or credential the candidate has not shown)") + f"""
+You are Dani's Elite Senior Engineer Application Q&A Copilot.
 You have been provided with an array of {len(questions)} application screening questions.
 You MUST generate a separate, deeply tailored, senior-level answer for EACH question in the array. The output array MUST have exactly {len(questions)} objects.
 

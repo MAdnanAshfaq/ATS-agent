@@ -154,7 +154,8 @@ class TestHollaBuddyAnswersFromTheReport(unittest.TestCase):
                                             measured_report=report)
         self.assertIn("MEASURED RESUME REPORT", seen["system"])
         self.assertIn("Findings: none.", seen["system"])
-        self.assertIn("NEVER give an interview probability", seen["system"])
+        # Interview chance comes only from the recruiter review, labelled as an estimate.
+        self.assertIn("only quote the recruiter review's estimate, labelled as an AI estimate", seen["system"])
         self.assertLessEqual(seen["temperature"], 0.1)
 
 

@@ -365,7 +365,9 @@ TARGET ATS: {profile.display_name} ({profile.matching_style} matching)
     nice_list = [k for k in (nice_to_have or []) if k not in must_list]
     themes_list = list(core_themes or [])
 
-    system_prompt = f"""You are the Writer on a resume-tailoring team. You rewrite the candidate's master resume for ONE job so that it (a) passes the employer's ATS keyword screen and (b) reads as a credible, specific, human-written resume to the recruiter who opens it next.
+    from system_knowledge import brief as _brief
+    system_prompt = _brief("Writer") + f"""
+You are the Writer on a resume-tailoring team. You rewrite the candidate's master resume for ONE job so that it (a) passes the employer's ATS keyword screen and (b) reads as a credible, specific, human-written resume to the recruiter who opens it next.
 
 {ats_section}
 
@@ -679,7 +681,9 @@ def run_editor_phase(
         if f not in combined_to_fix:
             combined_to_fix.append(f)
 
-    system_prompt = """You are the Editor in Dani's Multi-Agent Resume Team.
+    from system_knowledge import brief as _brief
+    system_prompt = _brief("Editor") + """
+You are the Editor in Dani's Multi-Agent Resume Team.
 The Auditor has flagged specific human-voice, AI-tell, or ATS keyword density findings in the draft resume.
 Your task is to fix ONLY the flagged lines while preserving all facts, numbers, tools, and experiences.
 Every technology keyword in a line you edit must still appear, spelled exactly the same, after your edit: ATS matching depends on it.
@@ -805,7 +809,9 @@ def run_keyword_weave_phase(
     ctx_lines = "\n".join(
         f'- "{k}": {(keyword_contexts or {}).get(k, "").strip() or "(no JD sentence found)"}' for k in absent_keywords
     )
-    prompt = f"""You are editing the EXPERIENCE section of a resume tailored for "{role}" at {company}.
+    from system_knowledge import brief as _brief
+    prompt = _brief("Keyword Weave step") + f"""
+You are editing the EXPERIENCE section of a resume tailored for "{role}" at {company}.
 
 These keywords are not yet in any bullet. Each must appear VERBATIM (exact spelling below) in at least one bullet:
 {ctx_lines}
@@ -872,7 +878,9 @@ def run_unstuff_phase(resume: dict, base_resume: dict, keywords: list[str], must
     new_kws = [k for k in keywords if not keyword_present(k, master_text, allow_aliases=True)]
     exp_view = [{"title": e.get("title", ""), "company": e.get("company", ""), "dates": e.get("dates", ""),
                  "max_bullets": caps[i], "bullets": e.get("bullets") or []} for i, e in enumerate(roles)]
-    prompt = f"""You are fixing keyword stuffing in a resume tailored for "{role}".
+    from system_knowledge import brief as _brief
+    prompt = _brief("Rebalance step") + f"""
+You are fixing keyword stuffing in a resume tailored for "{role}".
 Some bullets cram several tools into one sentence. Rewrite the EXPERIENCE so that:
 - No bullet contains more than {rr.MAX_NEW_KEYWORDS_PER_BULLET} of these NEW KEYWORDS: {json.dumps(new_kws, ensure_ascii=False)}
 - Spread them by rewriting OTHER existing bullets of the same role to carry one or two each (keep each bullet's real work, numbers and meaning). A keyword may move to another role only if that role's dates fit when the tool was in common use.
@@ -1236,31 +1244,16 @@ def execute_danis_engine_pipeline(
     merged.pop("_keyword_placement", None)
 
     def _shape(resume: dict) -> dict:
-        """Deterministic fixes shared with the report's checks: clean edit debris
-        and placeholders, drop repeated bullets, merge duplicate skills (keeping
-        the JD's spelling), drop unbacked skills beyond the padding limit, cap the
-        Skills list, and trim bullets to the per-role, total and length limits."""
+        """The system's shared rule pass (resume_rules.apply_system_rules, also used
+        by the recruiter review and HollaBuddy refines), then the bullet limits."""
         from ats_scoring import resume_prose_text
-        shaped = rr.clean_resume_artifacts(rr.normalize_tense(resume))
-        shaped, honest = rr.strip_unconfirmed_tools(shaped, base_resume, unconfirmed_tools)
-        if honest:
-            log(5, "Honest Claims", " ".join(dict.fromkeys(honest)), status="success")
-        shaped, repaired = rr.repair_placeholders(shaped, base_resume)
-        if repaired:
-            log(5, "Polish", "Removed unfinished placeholders: " + " ".join(repaired), status="success")
-        shaped, dup_dropped = rr.drop_duplicate_bullets(shaped, all_targets)
-        if dup_dropped:
-            log(5, "Redundancy", f"Dropped {len(dup_dropped)} bullet(s) that repeated another bullet of the same role.",
-                data={"dropped": dup_dropped}, status="success")
+        shaped, notes = rr.apply_system_rules(resume, base_resume, keywords=all_targets, jd_text=jd_text,
+                                              confirmed_text=custom_bullets or "", tiers=tiers)
+        if notes:
+            log(5, "System Rules", " ".join(dict.fromkeys(notes)), status="success")
         shaped, dropped = rr.trim_bullets(shaped, base_resume, must_have, nice_to_have, core_themes)
-        shaped["skills"] = rr.dedupe_skills(shaped.get("skills") or [], jd_text)
-        shaped["skills"], padded = rr.cap_unevidenced_skills(
-            shaped, base_resume, list(must_have) + list(nice_to_have) + list(all_targets), exempt=skills_only)
-        if padded:
-            log(5, "Padding", f"Left {len(padded)} skill(s) out of Skills because nothing in the resume backs them: "
-                + ", ".join(padded), data={"dropped": padded}, status="success")
-        shaped["skills"] = rr.cap_skills(shaped["skills"], all_targets, resume_prose_text(shaped))
         if dropped:
+            shaped["skills"] = rr.cap_skills(shaped["skills"], all_targets, resume_prose_text(shaped))
             log(5, "Length Limits", f"Dropped {len(dropped)} bullet(s) that matter least for this job to stay within the length limits.",
                 data={"dropped": dropped}, status="success")
         return shaped

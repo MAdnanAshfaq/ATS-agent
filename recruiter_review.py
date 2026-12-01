@@ -49,7 +49,9 @@ def build_prompt(resume: dict, master: dict, jd_text: str, role: str, company: s
     unshown = [str(k) for k in (unshown_tools or [])]
     keywords = [str(k) for k in (keywords or []) if str(k) not in unshown]
     master_view = {k: v for k, v in _view(master).items() if k != "summary"}
-    return f"""You are a skeptical senior recruiter and the hiring manager for "{role}" at {company}.
+    from system_knowledge import brief
+    return brief("Recruiter Review step") + f"""
+In this step you act as a skeptical senior recruiter and the hiring manager for "{role}" at {company}.
 A candidate tailored their resume to this job. Judge it as you would before deciding whether to call them:
 1. Is it a good fit for the role?
 2. Will it pass the ATS keyword screen?
@@ -340,3 +342,81 @@ def run(resume: dict, master: dict, *, jd_text: str, role: str, company: str, ke
         f"{len(applied)} fixed, {len(summary['remaining'])} left, {len(summary['needs_you'])} need your input.",
         "success" if not summary["remaining"] else "warning")
     return fixed, summary
+
+
+# ── On demand: what HollaBuddy runs when asked "is this a good fit?" ─────────
+def review_and_fix(resume: dict, master: dict, *, jd_text: str, role: str, company: str, keywords: list[str],
+                   platform: Any = None, confirmed_text: str = "",
+                   llm: Optional[Callable[..., Any]] = None) -> dict:
+    """Check a saved tailored resume the way the pipeline's last steps do, and fix
+    it: the shared rule pass, then the recruiter review with validated fixes.
+
+    Returns {"resume": fixed resume, "changed": bool, "rule_notes": [...],
+    "review": review summary or None, "report_before": ..., "report_after": ...}."""
+    from resume_report import build_resume_report
+
+    keywords = [str(k).strip() for k in (keywords or []) if str(k).strip()]
+    tiers = rr.split_keyword_tiers(keywords, jd_text, master_text=resume_json_text(master or {}),
+                                   confirmed_text=confirmed_text)
+
+    def report_fn(r: dict) -> dict:
+        return build_resume_report(r, master, keywords, role, platform, jd_text=jd_text, company=company,
+                                   confirmed_text=confirmed_text)
+
+    def shape_fn(r: dict) -> dict:
+        return rr.apply_system_rules(r, master, keywords=keywords, jd_text=jd_text,
+                                     confirmed_text=confirmed_text, tiers=tiers)[0]
+
+    report_before = report_fn(resume)
+    polished, notes = rr.apply_system_rules(resume, master, keywords=keywords, jd_text=jd_text,
+                                            confirmed_text=confirmed_text, tiers=tiers)
+    fixed, summary = run(polished, master, jd_text=jd_text, role=role, company=company, keywords=keywords,
+                         must_have=tiers["must_have"], report_fn=report_fn, shape_fn=shape_fn, llm=llm,
+                         unshown_tools=tiers.get("unconfirmed_tools") or [])
+    strip = lambda r: {k: v for k, v in r.items() if not str(k).startswith("_")}
+    return {
+        "resume": fixed,
+        "changed": strip(fixed) != strip(resume),
+        "rule_notes": notes,
+        "review": summary,
+        "report_before": report_before,
+        "report_after": report_fn(fixed),
+    }
+
+
+def review_as_text(result: dict) -> str:
+    """The on-demand review in a form HollaBuddy can read and explain."""
+    if not result:
+        return "No review was run for this message."
+    lines = []
+    rev = result.get("review")
+    rb, ra = result.get("report_before") or {}, result.get("report_after") or {}
+    lines.append(f"Measured report: verdict {rb.get('verdict')} -> {ra.get('verdict')}; ATS keyword score "
+                 f"{rb.get('keyword_score')}% -> {ra.get('keyword_score')}%; must-have in bullets "
+                 f"{(ra.get('coverage') or {}).get('must_have_in_bullets')}; blockers "
+                 f"{(rb.get('counts') or {}).get('blocker')} -> {(ra.get('counts') or {}).get('blocker')}.")
+    if result.get("rule_notes"):
+        lines.append("Fixed by the system's rules: " + " ".join(result["rule_notes"]))
+    if rev:
+        b, a = rev["before"], rev["after"]
+        lines.append(f"Recruiter review (AI estimate, not a measurement): fit {b['fit_score']} -> {a['fit_score']}, "
+                     f"ATS {b['ats_score']} -> {a['ats_score']}, interview chance {b['interview_probability']}% -> "
+                     f"{a['interview_probability']}%. Verdict: {rev['verdict']}")
+        if rev["strengths"]:
+            lines.append("Strengths: " + "; ".join(rev["strengths"]))
+        for f in rev["fixed"]:
+            lines.append(f"FIXED ({f['category']}): {f['problem']} | was: \"{f['old'][:140]}\" | now: \"{f['new'][:140]}\"")
+        for r in rev["rejected"][:6]:
+            lines.append(f"NOT APPLIED (rule check): {r['problem']} | why: {r['why']}")
+        for f in rev["remaining"]:
+            lines.append(f"STILL OPEN ({f['severity']}, {f['category']}, {f['where']}): {f['problem']} | line: \"{f['line'][:140]}\"")
+        for q in rev["needs_you"]:
+            lines.append(f"NEEDS THE CANDIDATE ({q['where']}): {q['ask']}")
+    else:
+        lines.append("The recruiter review could not run (model unavailable); only the measured checks and rule fixes above apply.")
+    for f in (ra.get("findings") or []):
+        if f.get("fix") in ("master", "you"):
+            lines.append(f"REPORT ({f['fix']}): {f['issue'][:220]}")
+    lines.append("The fixed resume " + ("IS being saved now and the Word/PDF files rebuilt." if result.get("changed")
+                                        else "did not change: nothing passed the checks that was worth applying."))
+    return "\n".join(lines)

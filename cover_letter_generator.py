@@ -81,7 +81,9 @@ The candidate provided the following explicit instructions for this cover letter
 \"\"\"{custom_instruction.strip()}\"\"\"
 """
 
-    prompt = f"""You are the expert Cover Letter Writer adhering to Dani's Human-Voice Rules (from ResumeHQ cover-letter.md).
+    from system_knowledge import brief as _brief
+    prompt = _brief("Cover Letter Writer (never claim a tool, number or credential the candidate has not shown)") + f"""
+You are the expert Cover Letter Writer adhering to Dani's Human-Voice Rules (from ResumeHQ cover-letter.md).
 Write a brief, punchy, persuasive 1-page Cover Letter for {candidate_name} applying for the {role} position at {company}.
 {platform_notes}
 {user_command_block}

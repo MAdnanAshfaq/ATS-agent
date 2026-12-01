@@ -331,7 +331,8 @@ Return ONLY valid JSON now.
             for m_retry in range(2):
                 try:
                     cfg = get_standard_genai_config(model_name=m, max_output_tokens=8192, temperature=0.2, is_json=True)
-                    cfg.system_instruction = REFINEMENT_SYSTEM_PROMPT
+                    from system_knowledge import brief as _brief
+                    cfg.system_instruction = _brief("Refiner (the tool HollaBuddy and the candidate use to edit a tailored resume)") + REFINEMENT_SYSTEM_PROMPT
                     if "gemma" not in m:
                         cfg.response_mime_type = "application/json"
                     try:
@@ -347,7 +348,7 @@ Return ONLY valid JSON now.
                             cfg.system_instruction = None
                             response = client.models.generate_content(
                                 model=m,
-                                contents=f"{REFINEMENT_SYSTEM_PROMPT}\n\n{user_prompt}",
+                                contents=f"{_brief('Refiner')}{REFINEMENT_SYSTEM_PROMPT}\n\n{user_prompt}",
                                 config=cfg,
                             )
                         elif "thinking" in err_lower:

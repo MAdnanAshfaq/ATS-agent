@@ -5342,6 +5342,8 @@ async function submitResumeRefinement(opts = {}) {
         role: role,
         url: url,
         current_resume: currentResume,
+        replacement_resume: opts.replacementResume || null,
+        change_summary: opts.changeSummary || "",
         jd_text: (window.lastResult && window.lastResult.jd_text) ? window.lastResult.jd_text : (analyzeJdText || ""),
       }),
     });
@@ -7719,6 +7721,11 @@ async function sendHollaBuddyMessage() {
       appendHollaBuddyMessage("assistant", data.reply, data.suggested_followups);
     }
 
+    // A review HollaBuddy just ran replaces the one shown in the results panel.
+    if (data.recruiter_review && window.lastResult) {
+      window.lastResult.recruiter_review = data.recruiter_review;
+    }
+
     // Pipeline Controller: Render action card & trigger execution if returned by HollaBuddy
     if (data.action) {
       appendHollaBuddyActionCard(data.action);
@@ -8222,7 +8229,10 @@ async function executeHollaBuddyAction(action) {
           company: activeCo,
           role: activeRo,
           folderPath,
-          currentResume: (matchedApp ? (matchedApp.tailored_resume || matchedApp.resume_json) : null) || (window.lastResult ? window.lastResult.tailored_resume : null)
+          currentResume: (matchedApp ? (matchedApp.tailored_resume || matchedApp.resume_json) : null) || (window.lastResult ? window.lastResult.tailored_resume : null),
+          // Set when HollaBuddy's review already fixed the resume: save it as-is.
+          replacementResume: action.params ? action.params.replacement_resume : null,
+          changeSummary: action.params ? action.params.change_summary : ""
         });
       }
       break;

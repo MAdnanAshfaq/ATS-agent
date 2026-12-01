@@ -331,7 +331,9 @@ Add them directly into:
 3. The "summary" (incorporate key methodologies/frameworks)
 """
 
-    system_prompt = f"""You are a dynamic ATS Optimization Engine tailoring a candidate's resume for a brand-new job application.
+    from system_knowledge import brief as _brief
+    system_prompt = _brief("Standard Rewriter") + f"""
+You are a dynamic ATS Optimization Engine tailoring a candidate's resume for a brand-new job application.
 
 DYNAMIC INPUT DATA:
 - MASTER_PROFILE: {json.dumps(prompt_resume, indent=2, ensure_ascii=False)}
