@@ -95,7 +95,7 @@ class TestSharedReport(unittest.TestCase):
         self.assertEqual(r1["interview_prep"], ["LangChain", "dbt"])       # added beyond master: prep, not issues
         # The added keyword itself is never an issue; a bullet with no root in the
         # master role is (it reads as invented), whatever keyword it carries.
-        self.assertFalse(any("dbt" in f["issue"] and f["category"] not in ("keywords", "grounding") for f in r1["findings"]))
+        self.assertFalse(any("dbt" in f["issue"] and f["category"] not in ("keywords", "grounding", "impact", "hierarchy") for f in r1["findings"]))
         self.assertTrue(any(f["category"] == "grounding" and "Modeled 40 tables in dbt" in f["issue"] for f in r1["findings"]))
 
 

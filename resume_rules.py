@@ -729,7 +729,7 @@ _VAGUE = [
      "names tools as examples ('systems like X') instead of what you did with them"),
     (re.compile(r"\b(?:such as|e\.g\.|familiarity with|exposure to|experience with)\b", re.I),
      "reads like the job posting, not like work you did"),
-    (re.compile(r"\b(?:copilot|claude|chatgpt|gpt-?\d?|ai tools?)\b[^.]{0,40}\b(?:tasks|work|productivity|output)\b", re.I),
+    (re.compile(r"\b(?:copilot|claude|chatgpt|gpt-?\d?|ai tools?)\b[^.]{0,70}\b(?:tasks|work|productivity|output|velocity|efficiency)\b", re.I),
      "AI-tool mention with no concrete use or result"),
     (re.compile(r"\b(?:various|multiple|several) (?:stakeholders|teams|tasks|projects)\b", re.I),
      "vague plural instead of who or what specifically"),
@@ -1030,7 +1030,8 @@ def repair_placeholders(final: dict, master: dict) -> tuple[dict, list[str]]:
 
 
 def _count_term(term: str, text: str) -> int:
-    return len(re.findall(r"(?<![\w])" + re.escape(str(term).lower()) + r"(?![\w])", (text or "").lower()))
+    # Part of a hyphenated name is a different tool: "dbt-expectations", "T-SQL".
+    return len(re.findall(r"(?<![\w-])" + re.escape(str(term).lower()) + r"(?![\w-])", (text or "").lower()))
 
 
 def overused_keywords(final: dict, keywords: list[str], master: Optional[dict] = None) -> list[dict]:
@@ -1352,6 +1353,221 @@ def strip_unconfirmed_tools(final: dict, master: dict, tools: list[str]) -> tupl
     return out, notes
 
 
+# ── Impact, scale, hierarchy and seniority tone ──────────────────────────────
+# What a recruiter skims for in six seconds: does each line say what changed
+# because of the work (impact), how big it was (scale), and is the strongest
+# work first (hierarchy) in the voice of someone who owned it (tone)?
+_OUTCOME = re.compile(
+    r"\d\s*(?:%|percent|x\b)|\$\s?\d|\b(?:cut|cutting|reduc\w*|sav\w*|lower\w*|shrank|shrunk|eliminat\w*|"
+    r"increas\w*|improv\w*|grew|grow\w*|boost\w*|rais\w*|doubl\w*|tripl\w*|accelerat\w*|speed\w* up|sped up|"
+    r"prevent\w*|avoid\w*|recover\w*|freed|freeing|unblock\w*|enabl\w*|allow\w*|letting|let\b|so (?:that )?\w+|"
+    r"resulting in|which (?:let|cut|saved|gave|kept|meant)|giving|keeping|from \S+ (?:to|down to) \S+|"
+    r"under \d|within \d|in (?:minutes|seconds|hours) instead|replac\w* (?:manual|weekly|monthly)|"
+    r"(?:zero|no) (?:missed|failed|manual|downtime|incidents?)|on[- ]time|adopted by|used by|serving)\b",
+    re.I)
+_SCALE = re.compile(
+    r"\d|\b(?:daily|nightly|hourly|real[- ]time|streaming|millions?|billions?|thousands?|hundreds?|dozens?|"
+    r"[tgp]b\b|terabytes?|petabytes?|company[- ]wide|enterprise[- ]wide|org[- ]wide|global\w*|nationwide|"
+    r"sla\w*|every (?:day|night|hour)|across (?:all|every)|multi[- ]tenant|production)\b", re.I)
+_WEAK_OPENER = re.compile(
+    r"^\s*(?:helped(?: (?:with|to))?|worked (?:on|with|in)|assisted(?: (?:with|in))?|participated in|"
+    r"(?:was )?involved in|(?:was )?responsible for|tasked with|contributed to|supported|was part of|"
+    r"handled|did|used|utili[sz]ed|leveraged|performed|completed|attended|got)\b", re.I)
+_OWNERSHIP_OPENER = re.compile(
+    r"^\s*(?:architected|designed|owned|own|led|lead|drove|standardi[sz]ed|established|built|launched|created|"
+    r"defined|migrated|rebuilt|consolidated|scaled|spearheaded|introduced|shipped|delivered|mentored|cut|"
+    r"reduced|automated|engineered|developed|authored|implemented|modeli?led|unified|replaced|rolled out|"
+    r"set up|founded|grew|negotiated|directed|managed|ran|wrote|redesigned|overhauled|productionized)\b", re.I)
+_ROUTINE = re.compile(
+    r"\b(?:on[- ]call|runbooks?|maintain\w*|triag\w*|tickets?|ad[- ]hoc|documentation|monitor\w*|"
+    r"day[- ]to[- ]day|routine|attended|meetings?|status reports?)\b", re.I)
+_SENIOR_TARGET = re.compile(r"\b(?:senior|sr\.?|staff|lead|principal|head|director|manager|architect|vp|chief)\b", re.I)
+OWNERSHIP_SHARE_SENIOR = 0.5     # share of a senior candidate's recent bullets that should open with ownership
+MIN_IMPACT_SHARE = 0.4           # share of a role's bullets that should say what changed because of the work
+MAX_KEYWORDS_PER_LINE = 4        # job keywords in one bullet before it reads like a list for a bot
+
+
+def _bullet_parts(final: dict):
+    for i, e in enumerate(r for r in (final.get("experience") or []) if isinstance(r, dict)):
+        for j, b in enumerate(e.get("bullets") or []):
+            yield i, j, e, str(b)
+
+
+def has_outcome(bullet: str) -> bool:
+    return bool(_OUTCOME.search(bullet or ""))
+
+
+def has_scale(bullet: str) -> bool:
+    return bool(_SCALE.search(bullet or ""))
+
+
+def weak_opener(bullet: str) -> str:
+    m = _WEAK_OPENER.match(bullet or "")
+    return m.group(0).strip() if m else ""
+
+
+def bullet_strength(bullet: str, must: Optional[list[str]] = None) -> int:
+    """How hard a bullet sells: result and scale first, ownership voice, then the
+    job's must-have keywords; routine upkeep and support-role verbs count against."""
+    b = str(bullet or "")
+    s = 0
+    s += 4 if has_outcome(b) else 0
+    s += 2 if _numbers_in(b) else (1 if has_scale(b) else 0)
+    s += 2 if _OWNERSHIP_OPENER.match(b) else 0
+    s -= 3 if weak_opener(b) else 0
+    s -= 2 if _ROUTINE.search(b) else 0
+    s -= 5 if any(p.search(b) for p, _ in _VAGUE) else 0   # filler never leads a role
+    s += min(2, sum(1 for k in (must or []) if keyword_present(k, b)))
+    return s
+
+
+def flat_hierarchy_roles(final: dict, must: Optional[list[str]] = None) -> list[dict]:
+    """Roles whose strongest bullet is buried: the opening bullet is clearly weaker
+    than one further down."""
+    out = []
+    for e in final.get("experience") or []:
+        bl = [str(b) for b in (e.get("bullets") or [])] if isinstance(e, dict) else []
+        if len(bl) < 3:
+            continue
+        scores = [bullet_strength(b, must) for b in bl]
+        best = max(range(len(bl)), key=lambda k: scores[k])
+        if scores[best] - scores[0] >= 3 or (best >= len(bl) // 2 and scores[best] - scores[0] >= 2):
+            out.append({"company": e.get("company", ""), "buried": bl[best], "first": bl[0]})
+    return out
+
+
+def order_bullets_by_strength(final: dict, must: Optional[list[str]] = None) -> tuple[dict, list[str]]:
+    """Strongest work first in every role (stable, so equal bullets keep their order)."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    notes = []
+    flat = {f["company"] for f in flat_hierarchy_roles(out, must)}
+    for e in out.get("experience") or []:
+        if not isinstance(e, dict) or e.get("company", "") not in flat:
+            continue
+        bl = [str(b) for b in (e.get("bullets") or [])]
+        e["bullets"] = [b for _, b in sorted(enumerate(bl), key=lambda p: (-bullet_strength(p[1], must), p[0]))]
+        notes.append(f"Moved the strongest bullet to the top at {e.get('company', '?')}.")
+    return out, notes
+
+
+def impact_gaps(final: dict, master: Optional[dict] = None) -> list[dict]:
+    """Per role: bullets that only list duties (no result) and bullets with no
+    scale. 'master_has' says whether the master gives that role any result or
+    figure the line could use; when it does not, only the candidate can supply one."""
+    m_roles = [e for e in ((master or {}).get("experience") or []) if isinstance(e, dict)]
+    out = []
+    for i, e in enumerate(r for r in (final.get("experience") or []) if isinstance(r, dict)):
+        bl = [str(b) for b in (e.get("bullets") or [])]
+        if not bl:
+            continue
+        task = [b for b in bl if not has_outcome(b)]
+        no_scale = [b for b in bl if not has_scale(b)]
+        mb = [str(b) for b in (m_roles[i].get("bullets") or [])] if i < len(m_roles) else []
+        unused_outcomes = [b for b in mb if has_outcome(b) and bullet_grounding(b, bl) < 0.5]
+        out.append({"company": e.get("company", ""), "bullets": len(bl), "task_only": task, "no_scale": no_scale,
+                     "impact_share": round(1 - len(task) / len(bl), 2), "master_outcomes": unused_outcomes})
+    return out
+
+
+def weak_tone_bullets(final: dict) -> list[dict]:
+    return [{"company": e.get("company", ""), "bullet": b, "opener": weak_opener(b)}
+            for _, _, e, b in _bullet_parts(final) if weak_opener(b)]
+
+
+def seniority_tone_gap(final: dict, role: str) -> Optional[dict]:
+    """For a senior target, the two most recent roles should read as ownership,
+    not execution. Returns the shortfall, or None."""
+    if not _SENIOR_TARGET.search(role or ""):
+        return None
+    bl = [b for i, _, e, b in _bullet_parts(final) if i < 2]
+    if len(bl) < 3:
+        return None
+    owned = [b for b in bl if _OWNERSHIP_OPENER.match(b)]
+    share = len(owned) / len(bl)
+    if share >= OWNERSHIP_SHARE_SENIOR:
+        return None
+    return {"share": round(share, 2), "weak": [b for b in bl if not _OWNERSHIP_OPENER.match(b)]}
+
+
+def keyword_dense_lines(final: dict, keywords: list[str], master: Optional[dict] = None) -> list[dict]:
+    """Lines carrying more job keywords than a person would naturally write,
+    beyond what the matching master bullet already had (the candidate's own
+    tool lists are left alone)."""
+    m_roles = [e for e in ((master or {}).get("experience") or []) if isinstance(e, dict)]
+    out = []
+    summary = str(final.get("summary") or "")
+    for sent in re.split(r"(?<=[.!?])\s+", summary):
+        hits = [k for k in keywords if keyword_present(k, sent)]
+        if len(hits) >= MAX_KEYWORDS_PER_LINE:
+            out.append({"company": "Summary", "bullet": sent, "keywords": hits})
+    for i, _, e, b in _bullet_parts(final):
+        hits = [k for k in keywords if keyword_present(k, b)]
+        if len(hits) < MAX_KEYWORDS_PER_LINE:
+            continue
+        mb = [str(x) for x in (m_roles[i].get("bullets") or [])] if i < len(m_roles) else []
+        own = max((sum(1 for k in keywords if keyword_present(k, x)) for x in mb if _overlap(x, b) >= 0.3), default=0)
+        if len(hits) > own:
+            out.append({"company": e.get("company", ""), "bullet": b, "keywords": hits})
+    return out
+
+
+def _gerund_to_past(word: str) -> str:
+    base = word[:-3]
+    low = base.lower()
+    if not base:
+        return word
+    if low in _PRESENT_VERBS:
+        return _past_of(base)
+    if low + "e" in _PRESENT_VERBS:
+        return _past_of(base + "e")     # automating -> automated, managing -> managed
+    if len(low) >= 3 and low[-1] == low[-2] and low[-1] not in "aeiouls":
+        return _past_of(base[:-1])      # running -> ran, shipping -> shipped
+    if re.search(r"(?:at|iz|is|uc|ag|ov|ur|ar|id|ud|ut|ib|ens|rg|dg)$", low):
+        return _past_of(base + "e")
+    return _past_of(base)
+
+
+# Phrases that already claim the duty; only the voice changes. ("Worked on" and
+# "helped" are participation, so they are not upgraded to ownership here.)
+_DUTY_LEAD = re.compile(r"^\s*(?:was\s+)?(?:responsible for|tasked with|in charge of|charged with)\s+(\w+ing)\b\s*", re.I)
+
+
+def strengthen_openers(final: dict, master: Optional[dict] = None) -> tuple[dict, list[str]]:
+    """Fix execution-voice openers without overstating the work:
+    "Responsible for maintaining X" -> "Maintained X" (same claim, active voice),
+    and a weak opener on a line rewritten from a master bullet that opened with
+    an ownership verb gets the candidate's own verb back. "Helped/assisted" on
+    work the master never shows them owning is left for the candidate to confirm."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    m_roles = [e for e in ((master or {}).get("experience") or []) if isinstance(e, dict)]
+    notes = []
+    for i, e in enumerate(r for r in (out.get("experience") or []) if isinstance(r, dict)):
+        mb = [str(b) for b in (m_roles[i].get("bullets") or [])] if i < len(m_roles) else []
+        fixed = []
+        for b in e.get("bullets") or []:
+            b = str(b)
+            new = b
+            m = _DUTY_LEAD.match(b)
+            if m:
+                rest = b[m.end():]
+                new = _gerund_to_past(m.group(1)).capitalize() + (" " + rest if rest else "")
+            elif weak_opener(b) and mb:
+                src = max(mb, key=lambda x: _overlap(x, b))
+                om = _OWNERSHIP_OPENER.match(src)
+                if om and _overlap(src, b) >= 0.35:
+                    verb = om.group(0).strip()
+                    verb = _past_of(verb) if verb.lower() in _PRESENT_VERBS else verb
+                    w = _WEAK_OPENER.match(b)
+                    new = verb[0].upper() + verb[1:] + " " + b[w.end():].lstrip()
+            if new != b:
+                notes.append(f"Opened with what you did: '{b[:60]}' -> '{new[:60]}'.")
+            fixed.append(new)
+        e["bullets"] = fixed
+    return out, notes
+
+
 # ── One rule pass for every path that changes a resume ───────────────────────
 def restore_fixed_facts(final: dict, master: dict) -> tuple[dict, list[str]]:
     """Company, title, dates and location of each role always come from the
@@ -1408,6 +1624,10 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
     out, dropped = drop_duplicate_bullets(out, keywords)
     if dropped:
         notes.append(f"Dropped {len(dropped)} bullet(s) that repeated another bullet of the same role.")
+    out, n = strengthen_openers(out, master)
+    notes += n
+    out, n = order_bullets_by_strength(out, list(tiers.get("must_have") or []))
+    notes += n
     from ats_scoring import resume_prose_text
     skills = [s for s in (out.get("skills") or []) if str(s) not in unheld]
     # Required tools the candidate has not shown stay listed in Skills for the ATS scan.

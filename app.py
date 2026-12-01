@@ -4171,7 +4171,9 @@ _REVIEW_Q = re.compile(
     r"\b(good fit|fit for|right fit|ats|interview (?:chance|chances|probability|odds|likelihood)|probability|chances?|"
     r"review (?:my|the|this)|(?:is|was) (?:my|the|this) resume|red flags?|what'?s wrong|what is wrong|problems?|issues?|"
     r"weak(?:ness|nesses)?|improve|better|rate|score|ready to (?:apply|submit)|recruiter|hiring manager|credib\w*|padding|"
-    r"stuff(?:ed|ing)?|fix (?:it|this|the rest|everything|all))\b", re.I)
+    r"stuff(?:ed|ing)?|buzzwords?|impact[- ]focused|(?:business )?outcomes instead|task[- ]focused|listing (?:daily )?duties|"
+    r"(?:flat )?hierarchy|buried|missing (?:context|scale)|(?:no|lacks?) (?:impact|scale|metrics)|seniority|"
+    r"passive (?:language|voice|tone)|ownership|fix (?:it|this|the rest|everything|all))\b", re.I)
 
 
 def _is_review_question(message: str) -> bool:
@@ -4180,13 +4182,27 @@ def _is_review_question(message: str) -> bool:
 
 _USED_TOOL = re.compile(r"\b(?:i|we)\s+(?:have\s+)?(?:used|use|worked with|built (?:\w+ ){0,3}(?:with|in|on)|ran|deployed|"
                         r"administered|migrated (?:\w+ ){0,3}to)\b[^.?!\n]*", re.I)
+# Results and ownership the candidate states about their own work ("it cut the
+# nightly load from 6 hours to 2", "I led the Fabric migration"). Quoted example
+# phrases in a pasted critique have no first-person subject, so they are not taken.
+_TOLD_RESULT = re.compile(
+    r"\b(?:i|we|my \w+|our \w+|it|that|this|which|the(?: [\w-]+){1,3})\s+(?:\w+\s+){0,8}?(?:cut|reduc\w*|sav\w*|lower\w*|increas\w*|"
+    r"improv\w*|grew|rais\w*|doubl\w*|went|dropped|took|served|handled|process\w*|load\w*|cover\w*)\b[^.?!\n]*\d[^.?!\n]*",
+    re.I)
+_TOLD_OWNERSHIP = re.compile(r"\b(?:i|we)\s+(?:\w+\s+)?(?:led|owned|own|architected|designed|drove|spearheaded|"
+                             r"directed|managed|headed|standardi[sz]ed|founded)\b[^.?!\n]*", re.I)
 
 
 def _confirmations_in(message: str, history: list) -> str:
-    """What the candidate has said in this chat about tools they used: it counts
-    as confirming those tools, like the experience notes of a run."""
+    """What the candidate has said in this chat about their own work (tools they
+    used, results with numbers, work they led): it counts as fact, like the
+    experience notes of a run."""
     texts = [message or ""] + [str(t.get("content") or "") for t in (history or [])[-12:] if t.get("role") == "user"]
-    return "\n".join(m.group(0) for t in texts for m in _USED_TOOL.finditer(t))
+    out = []
+    for t in texts:
+        for pat in (_USED_TOOL, _TOLD_RESULT, _TOLD_OWNERSHIP):
+            out += [m.group(0).strip() for m in pat.finditer(t)]
+    return "\n".join(dict.fromkeys(out))
 
 
 def _job_inputs_for_chat(company, role, url, jd_text, pipeline_state, history, base_resume):

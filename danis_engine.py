@@ -417,6 +417,12 @@ WHAT YOU WRITE:
    - Never write a placeholder ("X%", "[metric]", "N users", "TBD"); a bullet without a number is fine. No markdown, notes or labels like "Keyword:".
    - A role names at most {_rr.NEW_KEYWORDS_PER_ROLE[0]} (most recent), {_rr.NEW_KEYWORDS_PER_ROLE[1]} (second) or {_rr.NEW_KEYWORDS_PER_ROLE[2]} (older roles) tools its master bullets never showed.
    - Skills: the master's skills plus the job's keywords; never other tools the resume does not show.
+8. IMPACT, SCALE, HIERARCHY, OWNERSHIP:
+   - Lead each bullet with what changed because of the work (what it enabled, who used it, what it replaced or prevented), then how. Use only results the master gives for that role.
+   - Show scale wherever the master gives it: data volume, number of feeds, users, partners, tenants, frequency, SLA.
+   - Order each role's bullets strongest first; routine upkeep (on-call, runbooks, monitoring) goes last.
+   - Open with what the candidate did themselves (designed, built, owned, led, standardized) where the master shows it; never "helped with", "worked on", "responsible for", "used". Never turn "helped" into "led".
+   - At most {_rr.MAX_KEYWORDS_PER_LINE - 1} job keywords in one bullet; write it for a person.
 
 VOICE:
 - Plain, specific, engineer-to-engineer. Would a sharp engineer say this out loud in an interview without wincing?
@@ -1294,7 +1300,15 @@ def execute_danis_engine_pipeline(
                         break
         era_or_kw = [f["issue"] for f in fixable if f["category"] in
                      ("credibility", "keywords", "core_themes", "keyword_stuffing", "new_claims", "summary",
-                      "grounding", "copied_jd", "vague", "artifact", "redundancy", "padding")]
+                      "grounding", "copied_jd", "vague", "artifact", "redundancy", "padding",
+                      "impact", "tone", "hierarchy")]
+        if any(f["category"] in ("impact", "tone") for f in fixable):
+            era_or_kw.append(
+                "IMPACT RULES: each bullet leads with what changed because of the work (what it enabled, who used it, "
+                "what it replaced or prevented) and its scale, using ONLY results and figures the master resume gives "
+                "for that role. Open with the verb for what the candidate did themselves (designed, built, owned, led, "
+                "standardized) only where the master shows they did it; never turn 'helped' into 'led'. Never invent "
+                "a number or a result.")
         if any("Low quantified impact" in f["issue"] for f in fixable):
             # Restore the candidate's REAL numbers first, before inventing any.
             real = [str(b) for e in (base_resume.get("experience") or []) if isinstance(e, dict)
@@ -1352,6 +1366,7 @@ def execute_danis_engine_pipeline(
             merged, recruiter_summary = recruiter_review.run(
                 merged, base_resume, jd_text=jd_text, role=role, company=company, keywords=all_targets,
                 must_have=must_have, shape_fn=_shape, unshown_tools=unconfirmed_tools,
+                confirmed_text=custom_bullets or "",
                 report_fn=lambda r: build_resume_report(r, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
                                  confirmed_text=custom_bullets or ""),
                 log=lambda msg, status="working": log(6, "Recruiter Review", msg,

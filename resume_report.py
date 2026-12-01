@@ -283,6 +283,49 @@ def build_resume_report(
     for co in rr.mixed_tense_roles(resume):
         add("warning", "writing_style", "pipeline", f"{co} mixes present and past tense across its bullets; use one tense per role.")
 
+    # ── Impact, scale, hierarchy, tone: how a recruiter skims ────────────────
+    impact = rr.impact_gaps(resume, base)
+    ask_results = []
+    for g in impact[:3]:
+        if g["bullets"] >= 2 and g["impact_share"] < rr.MIN_IMPACT_SHARE:
+            add("warning", "impact", "pipeline",
+                f"At {g['company']}, {len(g['task_only'])} of {g['bullets']} bullets list duties without saying what "
+                f"changed because of the work. Lead with the result your master resume supports (what it enabled, "
+                f"who used it, what it replaced or prevented), then how: " + " | ".join(b[:80] for b in g["task_only"][:3]))
+            if not g["master_outcomes"]:
+                ask_results.append(g["company"])
+        if g["bullets"] >= 2 and len(g["no_scale"]) * 2 > g["bullets"]:
+            add("warning", "impact", "pipeline",
+                f"At {g['company']}, {len(g['no_scale'])} of {g['bullets']} bullets give no scale (data volume, feeds, "
+                f"users, partners, frequency or SLA). Reuse the figures your master resume gives for that role: "
+                + " | ".join(b[:80] for b in g["no_scale"][:3]))
+    if ask_results:
+        add("info", "impact", "you",
+            f"Your master resume gives no measured results for {', '.join(ask_results)}. Tell HollaBuddy one real result "
+            f"per key bullet (time saved, errors or cost cut, users or partners served, before -> after) and it will be "
+            f"written in; nothing is made up without it.")
+    weak = rr.weak_tone_bullets(resume)
+    for w in weak:
+        add("warning", "tone", "pipeline",
+            f"A bullet at {w['company']} opens with '{w['opener']}', which reads as support work, not ownership. Open "
+            f"with what you did yourself; if you led it, say so: '{w['bullet'][:90]}'")
+    tone_gap = rr.seniority_tone_gap(resume, role)
+    if tone_gap:
+        add("warning", "tone", "pipeline",
+            f"For a '{role}' role only {int(tone_gap['share'] * 100)}% of your two most recent roles' bullets open with "
+            f"ownership (designed, owned, led, standardized, drove). Open the lines you owned that way, truthfully: "
+            + " | ".join(b[:70] for b in tone_gap["weak"][:3]))
+    flat = rr.flat_hierarchy_roles(resume, must)
+    for fh in flat:
+        add("warning", "hierarchy", "pipeline",
+            f"At {fh['company']} the strongest bullet is buried below routine work; put it first: '{fh['buried'][:90]}'")
+    dense = rr.keyword_dense_lines(resume, keywords, base)
+    for dl in dense:
+        add("warning", "keyword_stuffing", "pipeline",
+            f"{'The summary' if dl['company'] == 'Summary' else 'A bullet at ' + dl['company']} packs {len(dl['keywords'])} "
+            f"job keywords ({', '.join(dl['keywords'])}) into one line; it reads as written for a bot. Keep the one or two "
+            f"the work really used and let Skills carry the rest: '{dl['bullet'][:90]}'")
+
     # ── Polish: broken AI edits ───────────────────────────────────────────────
     artifacts = rr.artifact_issues(resume)
     for a in artifacts:
@@ -342,6 +385,10 @@ def build_resume_report(
             f"and move the rest to Skills.")
 
     claims = rr.new_claims(base, resume) if base else []
+    if confirmed_text:
+        # Numbers the candidate gave us (run notes, chat answers) are theirs, not new claims.
+        told = {rr._norm_number(t) for t in rr._numbers_in(confirmed_text)}
+        claims = [c for c in claims if any(rr._norm_number(t) not in told for t in c["numbers"])]
     if len(claims) > rr.MAX_NEW_NUMERIC_CLAIMS:
         add("warning", "new_claims", "pipeline",
             f"{len(claims)} bullets state numbers that are not in your master resume (limit {rr.MAX_NEW_NUMERIC_CLAIMS}).")
@@ -424,6 +471,14 @@ def build_resume_report(
                                  "master": len(base_roles[i].get("bullets") or []) if i < len(base_roles) else None}
                                 for i, e in enumerate(roles)],
             "prose_words": words,
+        },
+        "impact": {
+            "roles": [{"company": g["company"], "bullets": g["bullets"], "with_result": g["bullets"] - len(g["task_only"]),
+                       "with_scale": g["bullets"] - len(g["no_scale"])} for g in impact],
+            "weak_openers": len(weak),
+            "senior_ownership_share": tone_gap["share"] if tone_gap else None,
+            "buried_strengths": len(flat),
+            "keyword_dense_lines": len(dense),
         },
         "findings": uniq,
         "counts": {

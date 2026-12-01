@@ -33,6 +33,18 @@ def _rules() -> str:
   (most recent / second / older roles), and only tools the candidate has shown.
 - Believability: no tool before its era, no copied run of 5+ words from the job posting, no supporting-role filler
   ("supported", "participated in"), one tense per role, the summary opens with the candidate's real title and years.
+- Impact, not duties: a bullet says what changed because of the work (what it enabled, who used it, what it
+  replaced or prevented) and its scale (volume, feeds, users, partners, frequency, SLA), using only results and
+  figures the master or the candidate gives; at least {int(rr.MIN_IMPACT_SHARE * 100)}% of a role's bullets show a result.
+  When the master has no result for a line, ask the candidate for one; never make one up.
+- Hierarchy: each role opens with its strongest bullet (result, scale, the job's must-haves); routine upkeep
+  (on-call, runbooks, monitoring) goes last. The code reorders bullets that way.
+- Tone: open with what the candidate did themselves (designed, built, owned, led, standardized), not "helped with",
+  "worked on", "responsible for" or "used". For senior roles at least {int(rr.OWNERSHIP_SHARE_SENIOR * 100)}% of recent
+  bullets open with ownership, but only where the master shows ownership; "helped" never becomes "led" without
+  the candidate saying so.
+- Keyword stuffing: at most {rr.MAX_KEYWORDS_PER_LINE - 1} job keywords in one line unless the candidate's own master line had
+  more; a line reads as written for a person, Skills carries the rest.
 - Length: at most {rr.MAX_TOTAL_BULLETS} bullets and about {rr.MAX_PROSE_WORDS} words of summary and bullets."""
 
 
