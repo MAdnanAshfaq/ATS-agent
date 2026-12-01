@@ -787,3 +787,362 @@ def swapped_tools(master: dict, final: dict, keywords: Optional[list[str]] = Non
                 out.append({"company": e.get("company", ""), "bullet": b, "master": best,
                             "removed": removed, "added": added})
     return out
+
+
+# ── Polish, redundancy and padding ────────────────────────────────────────────
+# Three red flags recruiters raise on tailored resumes that the checks above do
+# not cover:
+#   1. Artifacts: unfinished AI placeholders ("by X%", "[Tool]"), leaked
+#      instructions, doubled words and broken punctuation left by an edit.
+#   2. Redundancy: one job keyword repeated in bullet after bullet, the same
+#      phrase reused across bullets, two bullets that say the same thing.
+#   3. Padding: a Skills list of tools the resume never shows being used,
+#      inflated self-description ("expert", "extensive"), more years than the
+#      dates allow, and an old role suddenly carrying a stack of new tools.
+
+MAX_KEYWORD_MENTIONS = 3            # summary/bullets one job keyword may appear in (unless the master does more)
+MAX_UNEVIDENCED_SKILLS = 6          # Skills items not in the master resume and not used in any bullet
+NEW_KEYWORDS_PER_ROLE = (6, 4, 3)   # new job keywords a role's bullets may carry; most recent first
+NEAR_DUPLICATE = 0.6                # content-word overlap at which two bullets say the same thing
+
+_PLACEHOLDER = re.compile(
+    r"\[[^\]\n]{0,40}\]|\{[^}\n]{0,40}\}|<[A-Za-z_][^<>\n]{0,30}>"
+    r"|\b(?:TBD|TBA|TODO|XX+|lorem ipsum)\b"
+    r"|(?i:\b(?:insert|add) (?:a |the )?(?:metric|number|percentage|tool|company|name|result)\b|\bplaceholder\b)"
+    r"|(?<![\w$.])[XNY]\s?(?:%|\+(?=\s)|x\b|[kKmM]\b)|\$\s?[XNY]\b"
+    r"|\b(?:by|of|to|in|for|over|across|than|within|under|about|nearly|around|serving|managing)\s+[XNY]{1,2}\b(?![\w.%-])"
+    r"|(?<![\w$.-])[XN]{1,2}\s+(?:hours?|days?|weeks?|months?|years?|minutes?|seconds?|ms|users?|clients?|customers?|"
+    r"patients?|accounts?|teams?|projects?|records?|tickets?|people|engineers?|stores?|sites?|members?|students?)\b"
+    r"|\?\?|…|\.{3}")
+_PLACEHOLDER_CLAUSE = re.compile(
+    r",?\s*\b(?:by|of|to|over|from|at|for|across|about|nearly|around|up to)\s+(?:~\s*)?"
+    r"(?:\[[^\]]{0,30}\]\s?(?:%|percent|x\b)?|[XNY]{1,3}\s?(?:%|percent|x\b))(?=[\s,.;]|$)")
+_LEAKED_META = re.compile(
+    r"\b(?:as per|per|from|in) (?:the )?(?:JD|job description|job posting)\b|\b(?:the|this) JD\b|_keyword"
+    r"|\((?:must[- ]have|nice[- ]to[- ]have|keyword)\)"
+    r"|^\s*(?:Note|Keyword|Keywords|Bullet|Rewritten|Original|Summary)\s*:", re.I)
+# Lowercase only, so "Plan A." or "Python 3 and Go." style endings are not flagged.
+_DANGLING_END = re.compile(r"\b(?:and|or|with|to|for|of|using|by|the|a|an|via|while|including)\s*[.!]?\s*$")
+_DOUBLE_USING = re.compile(r"\busing\b[^.;]{1,60}\busing\b", re.I)
+_DOUBLED_WORD = re.compile(r"\b([A-Za-z]{2,})(\s+\1\b)+", re.I)
+_DOUBLED_OK = {"that", "had", "very"}
+
+
+def _placeholder_hits(text: str) -> list[str]:
+    return [m.group(0) for m in _PLACEHOLDER.finditer(text or "")]
+
+
+def _broken(text: str) -> bool:
+    return bool(_placeholder_hits(text) or _LEAKED_META.search(text or ""))
+
+
+def clean_text_artifacts(text: str) -> str:
+    """Safe, meaning-preserving fixes for edit debris: markdown, doubled words,
+    spaces before punctuation, doubled punctuation, empty brackets and
+    placeholder metric clauses ("cut costs by X%" -> "cut costs")."""
+    if not isinstance(text, str):
+        return text
+    t = text.replace("**", "").replace("__", "")
+    t = re.sub(r"^\s*#+\s*", "", t)
+    t = _PLACEHOLDER_CLAUSE.sub("", t)
+    t = _DOUBLED_WORD.sub(lambda m: m.group(0) if m.group(1).lower() in _DOUBLED_OK else m.group(1), t)
+    t = re.sub(r"\(\s*\)|\[\s*\]", "", t)
+    t = re.sub(r"\s+([,.;:!?)])", r"\1", t)
+    t = re.sub(r"\(\s+", "(", t)
+    t = re.sub(r"([,;:])(?:\s*[,;:])+", r"\1", t)
+    t = re.sub(r"[,;:]\s*([.!?])", r"\1", t)
+    t = re.sub(r"(?<!\.)\.\s*\.(?!\.)", ".", t)
+    # No case changes: "dbt", "iOS" and "npm" are spelled that way on purpose.
+    return re.sub(r"\s{2,}", " ", t).strip()
+
+
+def clean_resume_artifacts(final: dict) -> dict:
+    """clean_text_artifacts over the summary, every bullet and every skill."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    if isinstance(out.get("summary"), str):
+        out["summary"] = clean_text_artifacts(out["summary"])
+    for e in out.get("experience") or []:
+        if isinstance(e, dict) and isinstance(e.get("bullets"), list):
+            e["bullets"] = [clean_text_artifacts(b) if isinstance(b, str) else b for b in e["bullets"]]
+    if isinstance(out.get("skills"), list):
+        out["skills"] = [clean_text_artifacts(s) if isinstance(s, str) else s for s in out["skills"]]
+    return out
+
+
+def _prose_units(final: dict) -> list[tuple[str, str]]:
+    """(where, text) for the summary and every experience bullet."""
+    units = []
+    if str(final.get("summary") or "").strip():
+        units.append(("Summary", str(final.get("summary"))))
+    for e in final.get("experience") or []:
+        if isinstance(e, dict):
+            units += [(e.get("company", ""), str(b)) for b in (e.get("bullets") or [])]
+    return units
+
+
+def artifact_issues(final: dict) -> list[dict]:
+    """Lines a recruiter would read as a broken AI edit: unfinished placeholders,
+    leaked instructions, unbalanced brackets, a sentence that trails off, a tool
+    list glued on with a second "using", or debris clean_text_artifacts fixes."""
+    out = []
+    items = _prose_units(final) + [("Skills", str(s)) for s in (final.get("skills") or [])]
+    for where, text in items:
+        why = ""
+        ph = _placeholder_hits(text)
+        prose = where != "Skills"
+        if ph:
+            why = f"has an unfinished placeholder ({ph[0]})"
+        elif _LEAKED_META.search(text):
+            why = "contains leftover instructions or job-posting labels"
+        elif prose and (text.count("(") != text.count(")") or text.count('"') % 2):
+            why = "has an unclosed bracket or quote"
+        elif prose and _DANGLING_END.search(text):
+            why = "trails off mid-sentence"
+        elif prose and _DOUBLE_USING.search(text):
+            why = "tacks tools on with a second 'using', which reads as a keyword add-on"
+        elif clean_text_artifacts(text) != text.strip():
+            why = "has doubled words or broken punctuation"
+        if why:
+            out.append({"company": where, "bullet": text, "why": why})
+    return out
+
+
+def repair_placeholders(final: dict, master: dict) -> tuple[dict, list[str]]:
+    """Last-resort fix for lines that still hold a placeholder or leaked
+    instruction after clean-up: a bullet goes back to its closest master bullet
+    of the same role (real work, real numbers) not already shown, or is dropped
+    if the role keeps enough bullets; a summary loses that sentence. Never
+    invents text. Returns (resume, notes)."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    notes: list[str] = []
+    summary = str(out.get("summary") or "")
+    if summary and _broken(summary):
+        kept = [s for s in re.split(r"(?<=[.!?])\s+", summary) if s and not _broken(s)]
+        if kept:
+            out["summary"] = " ".join(kept)
+            notes.append("Summary: removed a sentence with a placeholder.")
+    for e, mb in _role_pairs(master or {}, out):
+        bl = [str(b) for b in (e.get("bullets") or [])]
+        if not any(_broken(b) for b in bl):
+            continue
+        new_bl: list[str] = []
+        for i, b in enumerate(bl):
+            if not _broken(b):
+                new_bl.append(b)
+                continue
+            shown = set(new_bl) | set(bl[i + 1:])
+            options = [m for m in mb if m not in shown and not _broken(m)]
+            remaining = len(new_bl) + len(bl) - i - 1
+            if options:
+                new_bl.append(max(options, key=lambda m: len(_content_words(b) & _content_words(m))))
+                notes.append(f"{e.get('company', '')}: replaced a bullet holding a placeholder with your real master bullet.")
+            elif remaining >= MIN_BULLETS_PER_ROLE:
+                notes.append(f"{e.get('company', '')}: dropped a bullet holding a placeholder.")
+            else:
+                new_bl.append(b)
+        e["bullets"] = new_bl
+    out["skills"] = [s for s in (out.get("skills") or []) if not _broken(str(s))]
+    return out, notes
+
+
+def _count_term(term: str, text: str) -> int:
+    return len(re.findall(r"(?<![\w])" + re.escape(str(term).lower()) + r"(?![\w])", (text or "").lower()))
+
+
+def overused_keywords(final: dict, keywords: list[str], master: Optional[dict] = None) -> list[dict]:
+    """Job keywords repeated across more lines than a person would naturally
+    write them (more than MAX_KEYWORD_MENTIONS, or more than the master resume
+    itself does), or twice inside one line."""
+    units = _prose_units(final)
+    m_units = _prose_units(master or {})
+    out = []
+    for k in dict.fromkeys(str(k).strip() for k in (keywords or []) if str(k).strip()):
+        count = sum(1 for _, t in units if keyword_present(k, t))
+        limit = max(MAX_KEYWORD_MENTIONS, sum(1 for _, t in m_units if keyword_present(k, t)))
+        doubled = [t for _, t in units if _count_term(k, t) > 1]
+        if count > limit or doubled:
+            out.append({"keyword": k, "count": count, "limit": limit, "doubled_in": doubled})
+    return out
+
+
+def repeated_phrases(final: dict, master: Optional[dict] = None, n: int = 3, min_lines: int = 3) -> list[dict]:
+    """Word-for-word phrases (n words, at least two of them meaningful) reused in
+    min_lines or more lines, unless the master resume already repeats them."""
+    def grams(text):
+        ws = re.findall(r"[a-z0-9][a-z0-9+#/-]*", (text or "").lower())
+        return {" ".join(ws[i:i + n]) for i in range(len(ws) - n + 1)
+                if sum(1 for w in ws[i:i + n] if w not in _STOP and not w.isdigit()) >= 2}
+
+    def counts(units):
+        c: dict[str, int] = {}
+        for _, t in units:
+            for g in grams(t):
+                c[g] = c.get(g, 0) + 1
+        return c
+
+    have, had = counts(_prose_units(final)), counts(_prose_units(master or {}))
+    rep = {g: c for g, c in have.items() if c >= min_lines and c > had.get(g, 0)}
+    kept: list[str] = []
+    for g in sorted(rep, key=lambda g: (-rep[g], g)):
+        if not any(set(g.split()) <= set(k.split()) or set(k.split()) <= set(g.split()) for k in kept):
+            kept.append(g)
+    return [{"phrase": g, "count": rep[g]} for g in kept[:5]]
+
+
+def _overlap(a: str, b: str) -> float:
+    wa, wb = _content_words(a), _content_words(b)
+    if min(len(wa), len(wb)) < 5:
+        return 0.0
+    return len(wa & wb) / len(wa | wb)
+
+
+def near_duplicate_bullets(final: dict, master: Optional[dict] = None) -> list[dict]:
+    """Pairs of bullets that tell the same story twice (unless the master resume
+    itself already has that pair: the tailoring did not add the repetition)."""
+    def bullets(r):
+        items = []
+        for e in (r or {}).get("experience") or []:
+            if isinstance(e, dict):
+                items += [(e.get("company", ""), str(b)) for b in (e.get("bullets") or [])]
+        return items
+
+    items = bullets(final)
+    mb = [b for _, b in bullets(master)]
+    m_pairs = [(mb[i], mb[j]) for i in range(len(mb)) for j in range(i + 1, len(mb))
+               if _overlap(mb[i], mb[j]) >= NEAR_DUPLICATE]
+    out = []
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            ov = _overlap(items[i][1], items[j][1])
+            a, b = items[i][1], items[j][1]
+            if any((_overlap(a, x) >= NEAR_DUPLICATE and _overlap(b, y) >= NEAR_DUPLICATE) or
+                   (_overlap(a, y) >= NEAR_DUPLICATE and _overlap(b, x) >= NEAR_DUPLICATE) for x, y in m_pairs):
+                continue
+            if ov >= NEAR_DUPLICATE:
+                out.append({"company": items[j][0], "first": items[i][1], "bullet": items[j][1],
+                            "same_role": items[i][0] == items[j][0], "overlap": round(ov, 2)})
+    return out
+
+
+def drop_duplicate_bullets(final: dict, keywords: list[str]) -> tuple[dict, list[str]]:
+    """Remove the later of two near-identical bullets in the same role when the
+    role keeps enough bullets and nothing is lost (every job keyword and number
+    it carries still shows elsewhere)."""
+    import json as _json
+    from ats_scoring import resume_prose_text
+    out = _json.loads(_json.dumps(final))
+    dropped: list[str] = []
+    for e in out.get("experience") or []:
+        if not isinstance(e, dict):
+            continue
+        bl = [str(b) for b in (e.get("bullets") or [])]
+        i = 1
+        while i < len(bl):
+            if len(bl) > MIN_BULLETS_PER_ROLE and any(_overlap(bl[j], bl[i]) >= NEAR_DUPLICATE for j in range(i)):
+                cand = bl[:i] + bl[i + 1:]
+                e["bullets"] = cand
+                rest = resume_prose_text(out)
+                rest_nums = {_norm_number(x) for x in _numbers_in(rest)}
+                if all(keyword_present(k, rest) for k in keywords if keyword_present(k, bl[i])) and \
+                        all(_norm_number(t) in rest_nums for t in _numbers_in(bl[i])):
+                    dropped.append(bl[i])
+                    bl = cand
+                    continue
+                e["bullets"] = bl
+            i += 1
+        e["bullets"] = bl
+    return out, dropped
+
+
+def unevidenced_skills(master: dict, final: dict) -> list[str]:
+    """Skills the master resume never mentions and no bullet or the summary
+    shows being used: claims with nothing behind them."""
+    from ats_scoring import resume_prose_text
+    master_text = resume_json_text(master or {})
+    prose = resume_prose_text(final)
+    return [str(s) for s in (final.get("skills") or [])
+            if not keyword_present(str(s), master_text, allow_aliases=True) and not keyword_present(str(s), prose)]
+
+
+def cap_unevidenced_skills(final: dict, master: dict, keywords: list[str],
+                           limit: int = MAX_UNEVIDENCED_SKILLS) -> tuple[list[str], list[str]]:
+    """Keep the Skills list honest: a skill with no evidence anywhere stays only
+    if it is a job keyword, and then only the first `limit` of them in the order
+    given (pass keywords must-have first). Skills that are neither in the master,
+    nor used in a bullet, nor asked for by the job are dropped.
+    Returns (skills, dropped)."""
+    skills = [str(s) for s in (final.get("skills") or [])]
+    bare = set(unevidenced_skills(master, final))
+    if not bare:
+        return skills, []
+    rank: dict[str, int] = {}
+    for i, k in enumerate(keywords or []):
+        for s in skills:
+            if s in bare and s not in rank and (skill_keys(s) & skill_keys(str(k))):
+                rank[s] = i
+    allowed = set(sorted(rank, key=rank.get)[:limit])
+    kept = [s for s in skills if s not in bare or s in allowed]
+    return kept, [s for s in skills if s not in kept]
+
+
+_INFLATED = re.compile(
+    r"\b(?:expert(?:ise)? (?:in|with|at)|deep (?:expertise|experience|knowledge)|"
+    r"extensive (?:experience|expertise|knowledge|background)|mastery of|highly (?:proficient|skilled|experienced)|"
+    r"advanced proficiency|proven track record|world[- ]class|best[- ]in[- ]class|thought leader|guru|ninja|rockstar|"
+    r"industry[- ]leading|unparalleled|exceptional(?:ly)?|top[- ]tier|subject matter expert)\b", re.I)
+
+
+def career_years(master: dict) -> Optional[int]:
+    """Years from the first role's start to the last role's end, per the dates."""
+    from datetime import date as _date
+    starts, ends = [], []
+    for e in (master or {}).get("experience") or []:
+        if not isinstance(e, dict):
+            continue
+        text = str(e.get("dates") or e.get("date") or "")
+        years = [int(y) for y in re.findall(r"(?:19|20)\d{2}", text)]
+        if years:
+            starts.append(years[0])
+            ends.append(_date.today().year if re.search(r"present|current|now", text, re.I) else years[-1])
+    return (max(ends) - min(starts)) if starts else None
+
+
+def inflated_claims(final: dict, master: dict) -> list[dict]:
+    """Self-description a recruiter discounts as padding ("expert in",
+    "extensive experience") unless the master resume says it too, and a
+    years-of-experience claim the dates cannot support."""
+    master_text = resume_json_text(master or {})
+    out = []
+    for where, text in _prose_units(final):
+        m = _INFLATED.search(text)
+        if m and not re.search(re.escape(m.group(0)), master_text, re.I):
+            out.append({"company": where, "bullet": text, "why": f"uses inflated wording ('{m.group(0)}')"})
+    real = career_years(master)
+    summary = str(final.get("summary") or "")
+    if real is not None:
+        for y in re.findall(r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\b", summary, re.I):
+            if int(y) > real + 1:
+                out.append({"company": "Summary", "bullet": summary,
+                            "why": f"claims {y} years but your dates show about {real}"})
+                break
+    return out
+
+
+def new_keyword_cap(index: int) -> int:
+    return NEW_KEYWORDS_PER_ROLE[min(index, len(NEW_KEYWORDS_PER_ROLE) - 1)]
+
+
+def overloaded_roles(master: dict, final: dict, keywords: list[str]) -> list[dict]:
+    """Roles whose bullets now name more new job keywords (ones the master never
+    showed) than a person could credibly have picked up in that position."""
+    master_text = resume_json_text(master or {})
+    new_kws = [k for k in dict.fromkeys(keywords or []) if not keyword_present(k, master_text, allow_aliases=True)]
+    out = []
+    for i, e in enumerate(e for e in (final.get("experience") or []) if isinstance(e, dict)):
+        text = "\n".join(str(b) for b in (e.get("bullets") or []))
+        hits = [k for k in new_kws if keyword_present(k, text)]
+        if len(hits) > new_keyword_cap(i):
+            out.append({"company": e.get("company", ""), "keywords": hits, "limit": new_keyword_cap(i)})
+    return out

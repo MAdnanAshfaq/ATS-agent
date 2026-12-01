@@ -83,7 +83,7 @@ _ANYWHERE_SWAPS = [
     (r"\ba testament to\b", "proof of"), (r"\btapestry\b", "mix"), (r"\btestament\b", "proof"),
     (r"\bpivotal\b", "key"), (r"\btransformative\b", "major"), (r"\btransformational\b", "major"),
     (r"\bgroundbreaking\b", "new"), (r"\btrailblazing\b", "new"),
-    (r"\bsynergies\b", "shared gains"), (r"\bsynergy\b", "collaboration"),
+    (r"\bsynergies\b", "gains"), (r"\bsynergy\b", "collaboration"),
     (r"\brobust\b", "reliable"), (r"\bholistic\b", "end-to-end"), (r"\bmultifaceted\b", "varied"),
     (r"\bgame-changer\b", "major improvement"), (r"\bbeacon\b", "example"),
     (r"\bcornerstone\b", "core"), (r"\blinchpin\b", "core"), (r"\bvibrant\b", "active"),
@@ -92,13 +92,12 @@ _ANYWHERE_SWAPS = [
     (r"\ba plethora of\b", "many"), (r"\bplethora of\b", "many"), (r"\bplethora\b", "many"),
     (r"\bdelved into\b", "dug into"), (r"\bdelving into\b", "digging into"), (r"\bdelve into\b", "dig into"),
     (r"\bdelved\b", "dug"), (r"\bdelving\b", "digging"), (r"\bdelve\b", "dig"),
-    (r"\bplayed a (?:vital|key) role in\b", "helped with"), (r"\bplay a vital role in\b", "help with"),
-    (r"\bplayed a (?:vital|key) role\b", "helped"), (r"\bplay a vital role\b", "help"),
+    (r"\bplayed a (?:vital|key|pivotal|critical) role in\b", "worked on"), (r"\bplay a vital role in\b", "work on"),
     (r"\bserves as a\b", "is a"), (r"\bserved as a\b", "was a"),
     (r"\bstands as a\b", "is a"), (r"\bstood as a\b", "was a"),
     (r"\bdeep dive\b", "detailed review"), (r"\bat the forefront of\b", "leading"),
     (r"\bat the forefront\b", "in the lead"), (r"\bever-evolving\b", "changing"),
-    (r"\bfast-paced environment\b", "busy team"), (r"\bdeeply rooted\b", "grounded"),
+    (r"\bfast-paced environment\b", "fast-moving team"), (r"\bdeeply rooted\b", "grounded"),
     (r"\bit is worth noting that\s*", ""), (r"\bit is worth noting\s*", ""),
     (r"\bdynamic(?= (?:and|team|teams|environment|environments|professional|leader|individual|role|workplace|company))", "fast-moving"),
 ]
@@ -119,7 +118,8 @@ def _clean_phrase(text: str) -> str:
                  lambda m: m.group(1) + m.group(2).upper(), res)
     # Mid-sentence connectives the auditor bans.
     res = re.sub(r",?\s*\b(?:moreover|furthermore|additionally|consequently|notably)\b,?", lambda m: "," if m.group(0).startswith(",") else "", res, flags=re.IGNORECASE)
-    res = re.sub(r"\s{2,}", " ", res).replace(" ,", ",").replace(",,", ",").strip()
+    import resume_rules as _rr
+    res = _rr.clean_text_artifacts(res)
     if res[:1].islower():
         res = res[0].upper() + res[1:]
     return res
@@ -165,21 +165,22 @@ def deterministic_voice_cleanup(draft_resume: dict) -> dict:
 
 # Alternates used when one opener starts 3+ bullets (the auditor flags that),
 # including openers the swaps above produce, so the cleanup never creates the repeat.
+# Only one-word swaps that stay grammatical with any object ("Automated X" ->
+# "Scripted X"). Verbs with no safe drop-in are left for the Editor rather than
+# producing an awkward line, and no alternate is a supporting-role or cliche verb.
 _OPENER_ALTERNATES = {
-    "led": ["Directed", "Headed", "Ran"], "used": ["Applied", "Adopted", "Ran"],
-    "worked": ["Partnered", "Teamed up", "Contributed"], "built": ["Created", "Developed", "Set up"],
-    "designed": ["Planned", "Modeled", "Drafted"], "developed": ["Built", "Created", "Wrote"],
-    "implemented": ["Rolled out", "Deployed", "Put in place"], "created": ["Built", "Wrote", "Set up"],
-    "improved": ["Raised", "Boosted", "Upgraded"], "reduced": ["Cut", "Lowered", "Trimmed"],
-    "managed": ["Ran", "Oversaw", "Handled"], "maintained": ["Kept", "Sustained", "Upheld"],
-    "automated": ["Scripted", "Replaced manual work on", "Removed manual steps from"],
-    "coordinated": ["Organized", "Aligned", "Scheduled"], "simplified": ["Cleaned up", "Reworked", "Trimmed"],
-    "migrated": ["Moved", "Ported", "Transferred"], "optimized": ["Tuned", "Sped up", "Improved"],
-    "delivered": ["Shipped", "Completed", "Launched"], "enabled": ["Allowed", "Opened up", "Supported"],
-    "showed": ["Proved", "Confirmed", "Presented"], "handled": ["Managed", "Resolved", "Took on"],
-    "introduced": ["Launched", "Brought in", "Started"], "overhauled": ["Rebuilt", "Reworked", "Redesigned"],
-    "combined": ["Merged", "Joined", "Unified"], "wrote": ["Authored", "Drafted", "Produced"],
-    "deployed": ["Shipped", "Released", "Rolled out"], "integrated": ["Connected", "Wired", "Linked"],
+    "led": ["Directed", "Headed", "Ran"], "used": ["Applied", "Employed"],
+    "worked": ["Partnered"], "built": ["Created", "Developed"],
+    "designed": ["Planned", "Engineered"], "developed": ["Built", "Created", "Wrote"],
+    "implemented": ["Deployed", "Introduced"], "created": ["Built", "Wrote"],
+    "improved": ["Raised", "Boosted"], "reduced": ["Cut", "Lowered", "Trimmed"],
+    "managed": ["Ran", "Oversaw"], "maintained": ["Operated", "Managed"],
+    "automated": ["Scripted"], "coordinated": ["Organized", "Managed"],
+    "simplified": ["Reworked"], "migrated": ["Moved", "Ported"], "optimized": ["Tuned", "Improved"],
+    "delivered": ["Shipped", "Completed", "Launched"],
+    "handled": ["Managed", "Resolved"], "introduced": ["Launched", "Started"],
+    "overhauled": ["Rebuilt", "Reworked", "Redesigned"], "combined": ["Merged", "Unified"],
+    "wrote": ["Authored", "Drafted"], "deployed": ["Shipped", "Released"], "integrated": ["Connected", "Linked"],
 }
 
 
@@ -405,6 +406,14 @@ WHAT YOU WRITE:
 4. CORE THEMES: the job's main responsibilities are listed under CORE THEMES. Show each one through a converted master bullet of the two most recent roles (or the summary), as something the candidate really did with their own specifics, never by restating the JD.
 5. SUMMARY: 2-3 sentences, at most 60 words. Open with the candidate's real most-recent title (or field) and real years of experience, then bridge to "{role}" (pattern: "<real title> with <N> years in <real field>, focused on <what this role needs>: ..."). If the target role is the same as the real title, simply lead with it. Include one concrete fact from the master (domain, scale or a number) and at most 4 must-have keywords woven into a sentence about the work. Never a list of tools. Never treat the hiring company's name or industry words as the candidate's skills. No clichés.
 6. SKILLS: a flat list of short items (1-4 words each), no duplicates or synonyms of each other (not both "PostgreSQL" and "Postgres", not both "AWS" and "Amazon Web Services"); use the JD's spelling. Include the must-have and nice-to-have keywords. No sentences.
+
+7. NO PADDING, NO REPETITION, NO DEBRIS:
+   - Each job keyword appears in at most {_rr.MAX_KEYWORD_MENTIONS} bullet/summary lines and never twice in one line. Every bullet adds new information; two bullets never tell the same story.
+   - Do not reuse the same phrase across bullets.
+   - Never describe the candidate as "expert", "extensive experience", "proven track record" or "deep expertise"; show it with a fact. Never claim more years than the dates show.
+   - Never write a placeholder ("X%", "[metric]", "N users", "TBD"); a bullet without a number is fine. No markdown, notes or labels like "Keyword:".
+   - A role names at most {_rr.NEW_KEYWORDS_PER_ROLE[0]} (most recent), {_rr.NEW_KEYWORDS_PER_ROLE[1]} (second) or {_rr.NEW_KEYWORDS_PER_ROLE[2]} (older roles) tools its master bullets never showed.
+   - Skills: the master's skills plus the job's keywords; never other tools the resume does not show.
 
 VOICE:
 - Plain, specific, engineer-to-engineer. Would a sharp engineer say this out loud in an interview without wincing?
@@ -686,6 +695,11 @@ If real master numbers were dropped, put them back into the matching bullets of 
 If a rewrite "swapped your real" tool for another, restore the master's tool in that bullet; a new tool may sit beside it only if it truly fits that work.
 If a line repeats the job posting word for word, rewrite it as what the candidate did, in plain words.
 If a bullet is vague ("supported", "participated in", "systems like X", AI tools "for tasks"), rewrite it as a specific thing the candidate built or owned, or fold its keyword into another bullet of that role.
+If a line has an unfinished placeholder ("X%", "[metric]", "N users", "TBD"), leftover instructions, a trailing fragment or doubled words, rewrite it as a complete sentence. Never fill a placeholder with a made-up number: use a real number from that role in the MASTER RESUME, or drop the number.
+If a keyword is repeated in too many lines, keep it only in the lines where it did the most, and rewrite the others to say what that work actually did.
+If a phrase is reused across lines, or two bullets say nearly the same thing, give each bullet its own distinct work from the MASTER RESUME, or merge the two into one.
+If a line uses inflated wording ("expert in", "extensive experience", "proven track record") or claims more years than the dates show, replace it with the concrete fact behind it.
+If a role names too many tools its master never showed, keep the ones the job needs most there and take the others out of that role's bullets (they stay in Skills).
 
 Return the fully corrected resume as valid JSON."""
 
@@ -797,7 +811,8 @@ Rules:
 - Do not copy phrases from the job posting; describe the candidate's work.
 - Do not add a bullet to a role that already has 7 or more bullets; rewrite one of its weakest bullets instead.
 - Place each tool only in a role whose dates fit the era the tool was in common use; otherwise use the most recent role.
-- Use each technology correctly for how the JD context above uses it. Strong past-tense verb first, 10-28 words, at most one modest believable number.
+- Use each technology correctly for how the JD context above uses it. Strong past-tense verb first, 10-28 words. Keep the bullet's real numbers; never add a new number and never write a placeholder ("X%", "[metric]", "N users").
+- Do not add a keyword to a bullet if it already appears in 3 or more bullets, and never end a bullet with a tacked-on "using X" tool list.
 - Describe what was done, not the JD's wording: never "such as", "e.g.", "experience with", "a tool like".
 - Do NOT change any company, title, dates or location. Do NOT remove or reword bullets you are not using for a keyword.
 - Return ONLY the JSON array of roles in the same order and shape as given.
@@ -1201,13 +1216,27 @@ def execute_danis_engine_pipeline(
     merged.pop("_keyword_placement", None)
 
     def _shape(resume: dict) -> dict:
-        """Deterministic fixes shared with the report's checks: merge duplicate
-        skills (keeping the JD's spelling), cap the Skills list, and trim bullets
-        to the per-role, total and length limits."""
+        """Deterministic fixes shared with the report's checks: clean edit debris
+        and placeholders, drop repeated bullets, merge duplicate skills (keeping
+        the JD's spelling), drop unbacked skills beyond the padding limit, cap the
+        Skills list, and trim bullets to the per-role, total and length limits."""
         from ats_scoring import resume_prose_text
-        shaped, dropped = rr.trim_bullets(rr.normalize_tense(resume), base_resume, must_have, nice_to_have, core_themes)
-        skills = rr.dedupe_skills(shaped.get("skills") or [], jd_text)
-        shaped["skills"] = rr.cap_skills(skills, all_targets, resume_prose_text(shaped))
+        shaped = rr.clean_resume_artifacts(rr.normalize_tense(resume))
+        shaped, repaired = rr.repair_placeholders(shaped, base_resume)
+        if repaired:
+            log(5, "Polish", "Removed unfinished placeholders: " + " ".join(repaired), status="success")
+        shaped, dup_dropped = rr.drop_duplicate_bullets(shaped, all_targets)
+        if dup_dropped:
+            log(5, "Redundancy", f"Dropped {len(dup_dropped)} bullet(s) that repeated another bullet of the same role.",
+                data={"dropped": dup_dropped}, status="success")
+        shaped, dropped = rr.trim_bullets(shaped, base_resume, must_have, nice_to_have, core_themes)
+        shaped["skills"] = rr.dedupe_skills(shaped.get("skills") or [], jd_text)
+        shaped["skills"], padded = rr.cap_unevidenced_skills(
+            shaped, base_resume, list(must_have) + list(nice_to_have) + list(all_targets))
+        if padded:
+            log(5, "Padding", f"Left {len(padded)} skill(s) out of Skills because nothing in the resume backs them: "
+                + ", ".join(padded), data={"dropped": padded}, status="success")
+        shaped["skills"] = rr.cap_skills(shaped["skills"], all_targets, resume_prose_text(shaped))
         if dropped:
             log(5, "Length Limits", f"Dropped {len(dropped)} bullet(s) that matter least for this job to stay within the length limits.",
                 data={"dropped": dropped}, status="success")
@@ -1247,7 +1276,7 @@ def execute_danis_engine_pipeline(
                         break
         era_or_kw = [f["issue"] for f in fixable if f["category"] in
                      ("credibility", "keywords", "core_themes", "keyword_stuffing", "new_claims", "summary",
-                      "grounding", "copied_jd", "vague")]
+                      "grounding", "copied_jd", "vague", "artifact", "redundancy", "padding")]
         if any("Low quantified impact" in f["issue"] for f in fixable):
             # Restore the candidate's REAL numbers first, before inventing any.
             real = [str(b) for e in (base_resume.get("experience") or []) if isinstance(e, dict)
@@ -1291,6 +1320,27 @@ def execute_danis_engine_pipeline(
         f"{len(remaining)} auto-fixable left, {report['counts']['from_master']} from master resume, "
         f"{report['counts']['needs_you']} need your decision",
         data={"report": report}, status="success" if not remaining else "warning")
+
+    # Step 7: Recruiter review. The resume is read the way a recruiter and hiring
+    # manager would (fit, ATS, interview odds). Its fixes are kept only when they
+    # pass the same rules and do not make the measured report worse.
+    import recruiter_review
+    recruiter_summary = None
+    if recruiter_review.enabled():
+        log(6, "Recruiter Review", "Reading the finished resume as a recruiter and hiring manager would...", status="working")
+        try:
+            merged, recruiter_summary = recruiter_review.run(
+                merged, base_resume, jd_text=jd_text, role=role, company=company, keywords=all_targets,
+                must_have=must_have, shape_fn=_shape,
+                report_fn=lambda r: build_resume_report(r, base_resume, all_targets, role, profile, jd_text=jd_text, company=company),
+                log=lambda msg, status="working": log(6, "Recruiter Review", msg,
+                                                      data=None, status=status))
+            if recruiter_summary:
+                report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
+                log(6, "Recruiter Review", "Review complete.", data={"recruiter_review": recruiter_summary},
+                    status="success" if not recruiter_summary["remaining"] else "warning")
+        except Exception as review_err:
+            print(f"[Dani's Engine - Recruiter Review] note: {review_err}")
     absent = report["keywords_skills_only"]
 
     # Final audits run on the resume as shipped (after all merges), so the
@@ -1307,6 +1357,8 @@ def execute_danis_engine_pipeline(
         "skills_only": absent,
     }
     merged["_report"] = report
+    if recruiter_summary:
+        merged["_recruiter_review"] = recruiter_summary
     return merged
 
 

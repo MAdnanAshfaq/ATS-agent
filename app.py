@@ -6643,6 +6643,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
             except Exception as _rep_err:
                 print(f"[Pipeline] Resume report note: {_rep_err}")
             cleaned_resume.pop("_report", None)
+            recruiter_review_summary = cleaned_resume.pop("_recruiter_review", None)
 
             # Keyword lists shown in the UI describe the delivered file.
             embedded_keywords = [k for k in missing_keywords if k in after_eval["matched"]]
@@ -6712,6 +6713,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                         "added_beyond_master": added_beyond_master,
                         "parse_findings": after_eval.get("parse_findings") or [],
                         "resume_report": final_report,
+                        "recruiter_review": recruiter_review_summary,
                         "target_keywords": target_keywords,
                         "cover_letter_text": cover_letter_text,
                         "output_file": doc_path,
@@ -6761,6 +6763,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                     "added_beyond_master": added_beyond_master,
                     "parse_findings": after_eval.get("parse_findings") or [],
                     "resume_report": final_report,
+                    "recruiter_review": recruiter_review_summary,
                     "voice_audit": cleaned_resume.get("_voice_audit"),
                     "ats_audit": cleaned_resume.get("_ats_audit"),
                     "next_step": f"Upload the .docx or .pdf to your application ({ats_profile.display_name} compliant)",

@@ -53,7 +53,8 @@ TOOL_ERA = {
 }
 
 _SEVERITY_ORDER = {"blocker": 0, "warning": 1, "info": 2}
-_BELIEVABILITY = {"credibility", "facts", "keyword_stuffing", "new_claims", "length", "grounding", "copied_jd", "vague"}
+_BELIEVABILITY = {"credibility", "facts", "keyword_stuffing", "new_claims", "length", "grounding", "copied_jd", "vague",
+                  "artifact", "redundancy", "padding"}
 
 
 def _year_span(dates: str) -> tuple[Optional[int], Optional[int]]:
@@ -185,7 +186,14 @@ def build_resume_report(
     if must_missing_file:
         add("blocker", "keywords", "pipeline", f"Must-have keyword(s) not in the resume at all: {', '.join(must_missing_file)}.")
     if nice_missing_file:
-        add("warning", "keywords", "pipeline", f"Nice-to-have keyword(s) not even in Skills: {', '.join(nice_missing_file)}.")
+        # Skills already hold as many unbacked tools as is credible: leaving the
+        # rest out is the padding rule working, so it is the candidate's call.
+        if base and len(rr.unevidenced_skills(base, resume)) >= rr.MAX_UNEVIDENCED_SKILLS:
+            add("info", "keywords", "you",
+                f"Left out of Skills because nothing in your resume backs them (add them to your master resume if you "
+                f"have used them): {', '.join(nice_missing_file)}.")
+        else:
+            add("warning", "keywords", "pipeline", f"Nice-to-have keyword(s) not even in Skills: {', '.join(nice_missing_file)}.")
     prose = resume_prose_text(resume)
     must_not_in_bullets = [k for k in must if k not in missing and not keyword_present(k, prose)]
     if must_not_in_bullets:
@@ -268,6 +276,48 @@ def build_resume_report(
     for co in rr.mixed_tense_roles(resume):
         add("warning", "writing_style", "pipeline", f"{co} mixes present and past tense across its bullets; use one tense per role.")
 
+    # ── Polish: broken AI edits ───────────────────────────────────────────────
+    artifacts = rr.artifact_issues(resume)
+    for a in artifacts:
+        add("warning", "artifact", "pipeline",
+            f"{'The summary' if a['company'] == 'Summary' else ('A skill' if a['company'] == 'Skills' else 'A bullet at ' + a['company'])} "
+            f"{a['why']}: '{a['bullet'][:100]}'")
+    # ── Redundancy: the same keyword, phrase or story repeated ────────────────
+    overused = rr.overused_keywords(resume, keywords, base)
+    for o in overused:
+        if o["count"] > o["limit"]:
+            add("warning", "redundancy", "pipeline",
+                f"'{o['keyword']}' is repeated in {o['count']} lines (limit {o['limit']}); keep it in the "
+                f"{o['limit']} lines where it did the most and say what the other lines did instead.")
+        for t in o["doubled_in"][:2]:
+            add("warning", "redundancy", "pipeline", f"'{o['keyword']}' appears twice in one line: '{t[:100]}'")
+    phrases = rr.repeated_phrases(resume, base)
+    for ph in phrases:
+        add("warning", "redundancy", "pipeline",
+            f"The phrase '{ph['phrase']}' is reused in {ph['count']} lines; word each line for its own work.")
+    dups = rr.near_duplicate_bullets(resume, base)
+    for d in dups:
+        add("warning", "redundancy", "pipeline",
+            f"Two bullets {'at ' + d['company'] if d['same_role'] else 'in different roles'} say nearly the same thing; "
+            f"merge them or make the second about different work: '{d['first'][:70]}' / '{d['bullet'][:70]}'")
+    # ── Padding: claims with nothing behind them ──────────────────────────────
+    bare = rr.unevidenced_skills(base, resume) if base else []
+    if len(bare) > rr.MAX_UNEVIDENCED_SKILLS:
+        add("warning", "padding", "pipeline",
+            f"{len(bare)} skills appear nowhere in your experience or master resume (limit {rr.MAX_UNEVIDENCED_SKILLS}); "
+            f"a recruiter reads that as padding: {', '.join(bare)}.")
+    inflated = rr.inflated_claims(resume, base) if base else []
+    for ic in inflated:
+        add("warning", "padding", "pipeline",
+            f"{'The summary' if ic['company'] == 'Summary' else 'A bullet at ' + ic['company']} {ic['why']}; "
+            f"show it with a concrete result instead: '{ic['bullet'][:90]}'")
+    overloaded = rr.overloaded_roles(base, resume, keywords) if base else []
+    for ol in overloaded:
+        add("warning", "padding", "pipeline",
+            f"{ol['company']} now names {len(ol['keywords'])} tools your master resume never showed there "
+            f"(limit {ol['limit']} for that position): {', '.join(ol['keywords'])}. Keep the ones the job needs most "
+            f"and move the rest to Skills.")
+
     claims = rr.new_claims(base, resume) if base else []
     if len(claims) > rr.MAX_NEW_NUMERIC_CLAIMS:
         add("warning", "new_claims", "pipeline",
@@ -277,7 +327,15 @@ def build_resume_report(
 
     # ── Writing style and ATS format (the same audits the pipeline runs) ─────
     voice = audit_resume_dict(resume)
-    findings += [_classify_voice(m) for m in voice.get("findings", [])]
+    real_numbers_lost = bool(rr.dropped_master_numbers(base, resume)) if base else True
+    for m in voice.get("findings", []):
+        if m.startswith("Low quantified impact") and not real_numbers_lost:
+            # Every real number is already used; asking for more would only
+            # produce invented metrics or "by X%" placeholders.
+            add("info", "new_claims", "master",
+                m + " Every number in your master resume is already used; add real figures there to raise this.")
+        else:
+            findings.append(_classify_voice(m))
     ats = audit_ats_compliance(resume, ats_profile=profile, jd_keywords=keywords, jd_title=role)
     findings += [_classify_ats(m) for m in ats.get("findings", [])]
 
@@ -326,6 +384,13 @@ def build_resume_report(
             "ungrounded_bullets": len(ungrounded),
             "copied_jd_phrases": len(copied),
             "vague_bullets": len(vague),
+            "artifacts": len(artifacts),
+            "overused_keywords": len([o for o in overused if o["count"] > o["limit"]]),
+            "repeated_phrases": len(phrases),
+            "near_duplicate_bullets": len(dups),
+            "unevidenced_skills": len(bare),
+            "inflated_claims": len(inflated),
+            "overloaded_roles": len(overloaded),
             "new_numeric_claims": len(claims),
             "bullets_total": total_bullets,
             "bullets_by_role": [{"company": e.get("company", ""), "bullets": len(e.get("bullets") or []),

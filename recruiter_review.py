@@ -1,0 +1,333 @@
+"""Recruiter review: the "ask Gemini if this resume is a good fit" step, built in.
+
+After the deterministic gate, an LLM reads the finished resume the way a
+skeptical recruiter and hiring manager would (fit for the role, ATS match,
+interview odds) and returns flags that quote the exact line and propose a fix.
+
+The review only proposes. Every fix is applied one at a time and kept only if
+it passes the same deterministic rules the pipeline uses: built from the master
+resume, no invented numbers, no placeholders, no copied job-posting text, no
+lost must-have keyword, and the measured report not getting worse. Anything
+that needs facts only the candidate has (a real metric, experience they may
+not have) is handed to them, never made up.
+
+A second review scores the fixed resume, so the numbers shown describe the
+file the candidate downloads.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any, Callable, Optional
+
+import resume_rules as rr
+from ats_scoring import keyword_present, resume_json_text, resume_prose_text
+
+MAX_FIXES = 12
+SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def enabled() -> bool:
+    return os.environ.get("RECRUITER_REVIEW", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _view(resume: dict) -> dict:
+    return {
+        "summary": resume.get("summary") or "",
+        "skills": list(resume.get("skills") or []),
+        "experience": [{"company": e.get("company", ""), "title": e.get("title") or e.get("role") or "",
+                        "dates": e.get("dates", ""), "bullets": list(e.get("bullets") or [])}
+                       for e in (resume.get("experience") or []) if isinstance(e, dict)],
+        "education": resume.get("education") or [],
+        "certifications": resume.get("certifications") or [],
+    }
+
+
+def build_prompt(resume: dict, master: dict, jd_text: str, role: str, company: str,
+                 keywords: Optional[list] = None) -> str:
+    keywords = [str(k) for k in (keywords or [])]
+    master_view = {k: v for k, v in _view(master).items() if k != "summary"}
+    return f"""You are a skeptical senior recruiter and the hiring manager for "{role}" at {company}.
+A candidate tailored their resume to this job. Judge it as you would before deciding whether to call them:
+1. Is it a good fit for the role?
+2. Will it pass the ATS keyword screen?
+3. How likely is an interview, and what would make you hesitate?
+
+The candidate's MASTER RESUME is their real history. The tailored resume deliberately CONVERTS that history toward
+this job: the job's keywords ({", ".join(keywords[:40]) or "see the posting"}) are attached to the candidate's real work
+on purpose, so a job keyword alone is NOT a flag just because the master does not name it. Flag a keyword's placement
+only when it is not believable: wrong era for the dates, wrong industry for that company, beyond the title's
+seniority, crammed in with other tools, or it inflates the scope of the real work. Never ask to delete a job keyword
+from a line; propose a more believable wording of the same line that keeps it, or use "candidate" to ask whether they
+have really used it. Other content the master does not support (new numbers, new duties, new tools outside the job's
+keywords) IS a credibility risk.
+
+Flag every problem a careful reviewer would raise, for example:
+- artifact: unfinished placeholders ("X%", "[metric]"), awkward or broken edits, grammar slips, doubled words
+- redundancy: the same keyword, phrase or achievement repeated across lines; two bullets saying the same thing
+- stuffing: tools crammed into a line, a keyword forced where it does not fit the work
+- padding: skills or claims nothing backs up, inflated wording, more scope or years than the history shows
+- credibility: a tool outside its era or the company's business, a claim that does not fit the title or seniority,
+  numbers that look invented, a line copied from the job posting
+- gap: a must-have requirement the resume does not show
+- fit / format: anything else that hurts fit, readability or ATS parsing
+
+For each flag:
+- "line": copy the EXACT text from the tailored resume (a full bullet, a summary sentence, or one Skills item).
+  Use "" only for something missing from the resume.
+- "action": "rewrite" (you give the replacement), "remove" (the line should go), or "candidate" (only the candidate
+  can fix it: a real metric, or experience the master does not show).
+- "rewrite": for "rewrite", the full replacement line. Build it ONLY from facts in the master resume (same role):
+  keep its real tools, numbers and domain, keep every job keyword the original line had, plain past tense, one
+  sentence, under 28 words. NEVER invent a number, tool, title, employer or years. NEVER write a placeholder.
+  NEVER copy the job posting's wording. If a fix would need a fact the master does not give, use "candidate".
+- "ask": for "candidate", the one question to ask them (e.g. "How many claims per month did this pipeline load?").
+
+Scores are your honest estimates (0-100) for THIS resume as it stands, not after your fixes.
+
+Return ONLY JSON:
+{{"fit_score": 0, "ats_score": 0, "interview_probability": 0,
+  "verdict": "one or two sentences a recruiter would say",
+  "strengths": ["up to 3 short points"],
+  "flags": [{{"severity": "high|medium|low", "category": "artifact|redundancy|stuffing|padding|credibility|gap|fit|format",
+             "where": "Summary | Skills | <company>", "line": "exact text", "problem": "what a recruiter would think",
+             "action": "rewrite|remove|candidate", "rewrite": "", "ask": ""}}]}}
+
+JOB DESCRIPTION:
+{(jd_text or "")[:9000]}
+
+MASTER RESUME (real history):
+{json.dumps(master_view, ensure_ascii=False, separators=(',', ':'))}
+
+TAILORED RESUME TO REVIEW:
+{json.dumps(_view(resume), ensure_ascii=False, separators=(',', ':'))}"""
+
+
+def _clamp(v: Any) -> Optional[int]:
+    try:
+        return max(0, min(100, int(round(float(v)))))
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_review(raw: Any) -> Optional[dict]:
+    if not isinstance(raw, dict):
+        return None
+    flags = []
+    for f in raw.get("flags") or []:
+        if not isinstance(f, dict) or not str(f.get("problem") or "").strip():
+            continue
+        action = str(f.get("action") or "").strip().lower()
+        flags.append({
+            "severity": str(f.get("severity") or "medium").lower() if str(f.get("severity") or "").lower() in SEVERITY_RANK else "medium",
+            "category": str(f.get("category") or "other").strip().lower(),
+            "where": str(f.get("where") or "").strip(),
+            "line": str(f.get("line") or "").strip(),
+            "problem": str(f.get("problem") or "").strip(),
+            "action": action if action in ("rewrite", "remove", "candidate") else "candidate",
+            "rewrite": str(f.get("rewrite") or "").strip(),
+            "ask": str(f.get("ask") or "").strip(),
+        })
+    flags.sort(key=lambda f: SEVERITY_RANK.get(f["severity"], 9))
+    return {
+        "fit_score": _clamp(raw.get("fit_score")),
+        "ats_score": _clamp(raw.get("ats_score")),
+        "interview_probability": _clamp(raw.get("interview_probability")),
+        "verdict": str(raw.get("verdict") or "").strip(),
+        "strengths": [str(s).strip() for s in (raw.get("strengths") or []) if str(s).strip()][:3],
+        "flags": flags,
+    }
+
+
+def review(resume: dict, master: dict, jd_text: str, role: str, company: str, keywords: Optional[list] = None,
+           llm: Optional[Callable[..., Any]] = None) -> Optional[dict]:
+    if llm is None:
+        from danis_engine import _call_json_llm as llm
+    raw = llm(build_prompt(resume, master, jd_text, role, company, keywords), temperature=0.2, max_tokens=8192, label="Recruiter Review")
+    return normalize_review(raw)
+
+
+# ── Locating and applying one fix ────────────────────────────────────────────
+def _norm(t: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^\w%+$.,-]+", " ", (t or "").lower())).strip(" .")
+
+
+def locate(resume: dict, line: str) -> Optional[tuple]:
+    """('summary', start, end) | ('bullet', role_idx, bullet_idx) | ('skill', idx), or None."""
+    if not line:
+        return None
+    target = _norm(line)
+    roles = [e for e in (resume.get("experience") or []) if isinstance(e, dict)]
+    best, best_score = None, 0.0
+    for i, e in enumerate(roles):
+        for j, b in enumerate(e.get("bullets") or []):
+            if _norm(str(b)) == target:
+                return ("bullet", i, j)
+            score = rr._overlap(str(b), line)
+            if score > best_score:
+                best, best_score = ("bullet", i, j), score
+    for i, s in enumerate(resume.get("skills") or []):
+        if _norm(str(s)) == target:
+            return ("skill", i)
+    summary = str(resume.get("summary") or "")
+    if summary and _norm(summary) == target:
+        return ("summary", 0, len(summary))
+    # A summary sentence or clause, never a lone word ("Snowflake" is not a line).
+    if len(line.split()) >= 4 and line in summary:
+        k = summary.index(line)
+        return ("summary", k, k + len(line))
+    return best if best_score >= 0.75 else None
+
+
+def _line_problems(new: str, old: str, where: str, role_master: list[str], master: dict,
+                   jd_core: str, keywords: list[str]) -> list[str]:
+    """Why a proposed line is not acceptable (empty list = acceptable)."""
+    why = []
+    if not new or len(new.split()) < 4:
+        why.append("too short")
+    limit = 75 if where == "summary" else 30
+    if len(new.split()) > limit:
+        why.append("too long")
+    probe = {"summary": new} if where == "summary" else {"experience": [{"company": "x", "bullets": [new]}]}
+    if rr.artifact_issues(probe):
+        why.append("has a placeholder or broken text")
+    master_nums = {rr._norm_number(t) for t in rr._numbers_in(resume_json_text(master))}
+    old_nums = {rr._norm_number(t) for t in rr._numbers_in(old)}
+    invented = [t for t in rr._numbers_in(new) if rr._norm_number(t) not in master_nums | old_nums]
+    if invented:
+        why.append("adds a number your master resume does not have (" + ", ".join(invented) + ")")
+    m = rr._INFLATED.search(new)
+    if m and not re.search(re.escape(m.group(0)), resume_json_text(master), re.I):
+        why.append(f"inflated wording ('{m.group(0)}')")
+    if jd_core and rr.copied_jd_phrases(probe, jd_core, master):
+        why.append("copies the job posting")
+    dropped = [k for k in keywords if keyword_present(k, old) and not keyword_present(k, new)]
+    if dropped:
+        why.append("drops job keyword(s) the line carried: " + ", ".join(dropped))
+    added = [k for k in keywords if keyword_present(k, new) and not keyword_present(k, old)
+             and not keyword_present(k, "\n".join(role_master))]
+    if len(added) > 1:
+        why.append("adds several new tools: " + ", ".join(added))
+    if where == "bullet" and role_master and not (set(rr._numbers_in(new)) & set(rr._numbers_in("\n".join(role_master)))) \
+            and rr.bullet_grounding(new, role_master) < rr.GROUNDING_MIN:
+        why.append("is not built from your real work in that role")
+    return why
+
+
+def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], must_have: list[str],
+                jd_text: str, company: str, report_fn: Callable[[dict], dict],
+                shape_fn: Callable[[dict], dict] = lambda r: r) -> tuple[dict, list[dict], list[dict]]:
+    """Apply the review's rewrite/remove fixes one at a time, keeping each only if
+    the line passes the rules and the measured report does not get worse.
+    Returns (resume, applied, rejected)."""
+    current = json.loads(json.dumps(resume))
+    report = report_fn(current)
+    jd_core = rr.jd_core_text(jd_text, company) if jd_text else ""
+    master_roles = [e for e in (master.get("experience") or []) if isinstance(e, dict)]
+    applied, rejected = [], []
+
+    def must_gaps(rep: dict) -> int:
+        return len([k for k in rep["keywords_missing"] if k in must_have]) + \
+            len([k for k in rep["keywords_skills_only"] if k in must_have])
+
+    for f in [f for f in rev.get("flags") or [] if f["action"] in ("rewrite", "remove")][:MAX_FIXES]:
+        loc = locate(current, f["line"])
+        if loc is None:
+            rejected.append({**f, "why": "could not find that line in the resume"})
+            continue
+        cand = json.loads(json.dumps(current))
+        roles = [e for e in (cand.get("experience") or []) if isinstance(e, dict)]
+        if loc[0] == "bullet":
+            _, i, j = loc
+            old = str(roles[i]["bullets"][j])
+            if f["action"] == "remove":
+                if len(roles[i]["bullets"]) <= rr.MIN_BULLETS_PER_ROLE:
+                    rejected.append({**f, "why": "that role would have too few bullets"})
+                    continue
+                del roles[i]["bullets"][j]
+            else:
+                mb = [str(b) for b in (master_roles[i].get("bullets") or [])] if i < len(master_roles) else []
+                why = _line_problems(f["rewrite"], old, "bullet", mb, master, jd_core, keywords)
+                if why:
+                    rejected.append({**f, "why": "; ".join(why)})
+                    continue
+                roles[i]["bullets"][j] = f["rewrite"]
+        elif loc[0] == "summary":
+            _, a, b = loc
+            summary = str(cand.get("summary") or "")
+            old = summary[a:b]
+            if f["action"] == "remove":
+                new_summary = (summary[:a] + summary[b:]).strip()
+                if len(new_summary.split()) < 12:
+                    rejected.append({**f, "why": "the summary would be too short"})
+                    continue
+            else:
+                new_summary = summary[:a] + f["rewrite"] + summary[b:]
+                why = _line_problems(new_summary, summary, "summary", [], master, jd_core, keywords)
+                if why:
+                    rejected.append({**f, "why": "; ".join(why)})
+                    continue
+            cand["summary"] = re.sub(r"\s{2,}", " ", new_summary).strip()
+        else:
+            _, k = loc
+            old = str(cand["skills"][k])
+            if f["action"] != "remove" or any(keyword_present(m, old) for m in must_have):
+                rejected.append({**f, "why": "skills are only removed, and never a must-have keyword"})
+                continue
+            del cand["skills"][k]
+
+        cand = shape_fn(cand)
+        new_report = report_fn(cand)
+        worse = (new_report["counts"]["blocker"] > report["counts"]["blocker"]
+                 or must_gaps(new_report) > must_gaps(report)
+                 or len(new_report["keywords_missing"]) > len(report["keywords_missing"])
+                 or new_report["counts"]["pipeline_fixable"] > report["counts"]["pipeline_fixable"])
+        if worse:
+            rejected.append({**f, "why": "it would make the measured checks worse (lost keyword or new issue)"})
+            continue
+        current, report = cand, new_report
+        applied.append({"severity": f["severity"], "category": f["category"], "where": f["where"],
+                        "problem": f["problem"], "old": old,
+                        "new": f["rewrite"] if f["action"] == "rewrite" else "(removed)"})
+    return current, applied, rejected
+
+
+def run(resume: dict, master: dict, *, jd_text: str, role: str, company: str, keywords: list[str],
+        must_have: list[str], report_fn: Callable[[dict], dict], shape_fn: Callable[[dict], dict] = lambda r: r,
+        log: Callable[..., None] = lambda *a, **k: None,
+        llm: Optional[Callable[..., Any]] = None) -> tuple[dict, Optional[dict]]:
+    """Review, fix what can be fixed safely, re-review. Returns (resume, summary)."""
+    first = review(resume, master, jd_text, role, company, keywords, llm=llm)
+    if not first:
+        log("The recruiter review could not run (model unavailable); the resume is unchanged.", "warning")
+        return resume, None
+    log(f"First read: fit {first['fit_score']}, ATS {first['ats_score']}, interview chance "
+        f"{first['interview_probability']}%. {len(first['flags'])} flag(s): "
+        + "; ".join(f["problem"][:80] for f in first["flags"][:4]), "working")
+    fixed, applied, rejected = apply_fixes(resume, master, first, keywords=keywords, must_have=must_have,
+                                           jd_text=jd_text, company=company, report_fn=report_fn, shape_fn=shape_fn)
+    final = first
+    if applied:
+        log(f"Applied {len(applied)} fix(es); {len(rejected)} suggestion(s) rejected by the rules. Re-reviewing...", "working")
+        final = review(fixed, master, jd_text, role, company, keywords, llm=llm) or first
+    still = [f for f in final["flags"] if f["action"] != "candidate"] if final is not first else \
+        [f for f in first["flags"] if f["action"] != "candidate" and not any(a["problem"] == f["problem"] for a in applied)]
+    summary = {
+        "before": {k: first[k] for k in ("fit_score", "ats_score", "interview_probability")},
+        "after": {k: final[k] for k in ("fit_score", "ats_score", "interview_probability")},
+        "verdict": final["verdict"],
+        "strengths": final["strengths"],
+        "fixed": applied,
+        "rejected": [{"problem": r["problem"], "line": r["line"], "why": r["why"]} for r in rejected],
+        "remaining": [{"severity": f["severity"], "category": f["category"], "where": f["where"],
+                       "line": f["line"], "problem": f["problem"]} for f in still],
+        "needs_you": [{"severity": f["severity"], "where": f["where"], "problem": f["problem"],
+                       "ask": f["ask"] or f["problem"]} for f in final["flags"] if f["action"] == "candidate"],
+        "rounds": 2 if final is not first else 1,
+    }
+    a = summary["after"]
+    log(f"Recruiter verdict: fit {a['fit_score']}, ATS {a['ats_score']}, interview chance {a['interview_probability']}%. "
+        f"{len(applied)} fixed, {len(summary['remaining'])} left, {len(summary['needs_you'])} need your input.",
+        "success" if not summary["remaining"] else "warning")
+    return fixed, summary

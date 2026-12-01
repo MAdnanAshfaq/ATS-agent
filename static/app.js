@@ -1474,6 +1474,48 @@ function displayResults(res, shouldScroll = true) {
       (res.parse_findings || []).map(f => f.issue || String(f)), "pill-warn");
   }
 
+  // Recruiter review: the "is this a good fit?" read, done by the pipeline itself.
+  const rev = res.recruiter_review;
+  if (rev && rev.after) {
+    const pct = v => (v == null ? "—" : `${v}`);
+    const moved = (k) => {
+      const b = rev.before && rev.before[k], a = rev.after[k];
+      return (b != null && a != null && b !== a) ? `${pct(b)} → ${pct(a)}` : pct(a);
+    };
+    const head = document.createElement("div");
+    head.className = "report-verdict";
+    head.style.marginTop = "14px";
+    head.textContent = `Recruiter review: ${rev.verdict || ""}`;
+    extra.appendChild(head);
+    const grid = document.createElement("div");
+    grid.className = "report-grid";
+    const c = document.createElement("div");
+    c.className = "report-col";
+    const t = document.createElement("div");
+    t.className = "report-col-title";
+    t.textContent = "Recruiter's estimate (an AI reviewer's opinion, not a measurement)";
+    c.appendChild(t);
+    [["Fit for the role", moved("fit_score")], ["ATS match", moved("ats_score")],
+     ["Interview chance", moved("interview_probability") + (rev.after.interview_probability == null ? "" : "%")]]
+      .forEach(([k, v]) => {
+        const r = document.createElement("div");
+        r.className = "report-row";
+        const kk = document.createElement("span"); kk.textContent = k;
+        const vv = document.createElement("strong"); vv.textContent = v;
+        r.append(kk, vv);
+        c.appendChild(r);
+      });
+    grid.appendChild(c);
+    extra.appendChild(grid);
+    addSection("Strengths the reviewer saw", rev.strengths, "pill-success");
+    addSection("Fixed automatically after the review",
+      (rev.fixed || []).map(f => `${f.problem} — now: ${f.new}`), "pill-success");
+    addSection("Questions only you can answer (real numbers or experience; never made up)",
+      (rev.needs_you || []).map(f => f.ask), "pill-info");
+    addSection("Reviewer flags still open (ask HollaBuddy to work on these)",
+      (rev.remaining || []).map(f => `${f.where ? f.where + ": " : ""}${f.problem}`), "pill-warn");
+  }
+
   window.lastResult = res;
   syncActiveResultStorage();
 }
