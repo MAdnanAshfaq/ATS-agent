@@ -145,16 +145,33 @@ class TestEngineKeywordCoverage(unittest.TestCase):
         exp[0]["bullets"] = exp[0]["bullets"] + ["Orchestrated nightly loads with Apache Airflow across 40 DAGs."]
         return exp
 
-    def test_missing_keywords_end_up_in_bullets_and_skills(self):
+    def _run(self, custom_bullets=""):
+        import os
         import danis_engine
-        with patch.object(danis_engine, "get_gemini_client", return_value=None), \
+        with patch.dict(os.environ, {"RECRUITER_REVIEW": "0"}), \
+             patch.object(danis_engine, "get_gemini_client", return_value=None), \
              patch.object(danis_engine, "run_writer_phase", side_effect=self._writer_draft), \
              patch.object(danis_engine, "_call_json_llm", side_effect=self._weave), \
              patch.object(danis_engine, "run_editor_phase", side_effect=lambda d, *a, **k: d):
-            out = danis_engine.execute_danis_engine_pipeline(
+            return danis_engine.execute_danis_engine_pipeline(
                 base_resume=self.BASE, jd_text="Python SQL Apache Airflow", missing_keywords=["Apache Airflow"],
-                company="Target", role="Data Engineer", target_keywords=["Python", "SQL", "Apache Airflow"])
+                company="Target", role="Data Engineer", target_keywords=["Python", "SQL", "Apache Airflow"],
+                custom_bullets=custom_bullets)
 
+    def test_unshown_tool_goes_in_skills_not_experience(self):
+        # The master never shows Airflow: listed in Skills for the ATS scan, but
+        # no bullet claims it (an interviewer would expose it).
+        out = self._run()
+        bullets = " ".join(b for e in out["experience"] for b in e["bullets"])
+        self.assertNotIn("Airflow", bullets)
+        self.assertIn("Apache Airflow", out["skills"])
+        self.assertIn("Apache Airflow", out["_report"]["skills_only_required"])
+        self.assertFalse([f for f in out["_report"]["findings"] if f["severity"] == "blocker"])
+
+    def test_confirmed_tool_is_woven_into_experience(self):
+        # The candidate says they used Airflow (this run's experience notes): it
+        # becomes a must-have for the bullets.
+        out = self._run(custom_bullets="Ran nightly loads on Apache Airflow.")
         bullets = " ".join(out["experience"][0]["bullets"])
         self.assertIn("Apache Airflow", bullets)
         self.assertIn("Apache Airflow", out["skills"])

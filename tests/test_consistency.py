@@ -219,7 +219,7 @@ Nice to have:
 
     def test_report_coverage_vs_believability(self):
         from resume_report import build_resume_report
-        master = {"skills": ["Python"], "experience": [{"title": "Engineer", "company": "Acme", "dates": "2020 – Present",
+        master = {"skills": ["Python", "React", "PostgreSQL", "AWS", "CI/CD"], "experience": [{"title": "Engineer", "company": "Acme", "dates": "2020 – Present",
                                                          "bullets": ["Built Python services for 3 teams."]}]}
         resume = {"summary": "Full stack engineer who owned features end to end with product managers and mentored engineers.",
                   "skills": ["Python", "React", "PostgreSQL", "AWS", "CI/CD", "Terraform", "Kubernetes", "GraphQL"],

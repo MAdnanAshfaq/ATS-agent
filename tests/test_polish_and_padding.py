@@ -128,6 +128,51 @@ class TestPadding(unittest.TestCase):
         self.assertNotIn("SQL", over[0]["keywords"])        # the master already shows SQL
 
 
+class TestHonestToolClaims(unittest.TestCase):
+    def test_tools_concepts_and_credentials_are_told_apart(self):
+        for k in ("Snowflake", "dbt", "Power BI", "Epic", "Salesforce", "T-SQL", "Python"):
+            self.assertTrue(rr.is_tool_keyword(k), k)
+        for k in ("data modeling", "Stakeholder Management", "patient care", "ETL", "CI/CD", "A/B testing", "Agile"):
+            self.assertFalse(rr.is_tool_keyword(k), k)
+        for k in ("PMP", "BLS certification", "RN license", "AWS Certified Solutions Architect"):
+            self.assertTrue(rr.is_credential_keyword(k), k)
+        self.assertFalse(rr.is_credential_keyword("Snowflake"))
+
+    def test_unshown_tools_move_to_skills_only_and_concepts_stay(self):
+        jd = "Requirements\nSnowflake, dbt and SQL.\nData modeling for analytics.\nPMP certification."
+        t = rr.split_keyword_tiers(["Snowflake", "dbt", "SQL", "data modeling", "PMP"], jd,
+                                   master_text=str(MASTER))
+        self.assertEqual(t["skills_only"], ["Snowflake"])
+        self.assertIn("data modeling", t["must_have"])          # re-wording real work is fine
+        self.assertEqual(t["unheld_credentials"], ["PMP"])
+        confirmed = rr.split_keyword_tiers(["Snowflake"], jd, master_text=str(MASTER),
+                                           confirmed_text="Loaded marts into Snowflake.")
+        self.assertEqual(confirmed["must_have"], ["Snowflake"])
+
+    def test_unshown_tools_are_cut_from_lines_cleanly(self):
+        cases = {
+            "Shipped Power BI and Tableau dashboards to gold semantic layers.": "Shipped Power BI dashboards to gold semantic layers.",
+            "Built marts using Spark SQL, Snowflake, and Warehouse T-SQL for risk teams.": "Built marts using Spark SQL and Warehouse T-SQL for risk teams.",
+            "Automated clinical workflows in Airflow to keep T+8 hour freshness SLAs.": "Automated clinical workflows to keep T+8 hour freshness SLAs.",
+        }
+        for before, after in cases.items():
+            out, _ = rr.strip_unconfirmed_tools({"experience": [{"company": "Acme Health", "bullets": [before]}]},
+                                                {}, ["Tableau", "Snowflake", "Airflow"])
+            self.assertEqual(out["experience"][0]["bullets"], [after])
+
+    def test_line_that_cannot_be_cut_goes_back_to_the_master(self):
+        resume = {"summary": "", "experience": [{"company": "Acme Health", "bullets": [
+            "Built dbt models in SQL for claims and lab feeds covering 100,000+ members.",
+            "Moved nightly loads from cron to Snowflake tasks.",
+            "Set up data quality tests on partner feeds and alerted owners in Slack.",
+        ]}, MASTER["experience"][1]]}
+        out, notes = rr.strip_unconfirmed_tools(resume, MASTER, ["Snowflake"])
+        self.assertIn("Cut nightly load time from 4 hours to 50 minutes by rewriting Python ingestion jobs.",
+                      out["experience"][0]["bullets"])
+        self.assertEqual(rr.unconfirmed_tool_lines(out, ["Snowflake"]), [])
+        self.assertTrue(notes)
+
+
 class TestNoFalsePositivesOnTheMaster(unittest.TestCase):
     def test_master_against_itself_is_clean(self):
         self.assertEqual(rr.artifact_issues(MASTER), [])

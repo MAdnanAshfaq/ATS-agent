@@ -124,7 +124,8 @@ class TestKeywordTiersAnyProfession(unittest.TestCase):
               "Strong SQL.\nNice to haves:\nAirflow or Dagster")
         t = rr.split_keyword_tiers(["Metabase", "Hex", "Looker", "Tableau", "SQL", "Airflow", "Dagster"], jd,
                                    master_text="Built Tableau dashboards")
-        self.assertEqual(t["must_have"], ["Tableau", "SQL"])      # the one the candidate has
+        self.assertEqual(t["must_have"], ["Tableau"])            # the one the candidate has
+        self.assertEqual(t["skills_only"], ["SQL"])              # required, but not shown: Skills only
         self.assertNotIn("Airflow", t["must_have"])              # "Nice to haves" heading (plural)
 
     def test_nurse_and_examples_and_company_context(self):
@@ -132,7 +133,8 @@ class TestKeywordTiersAnyProfession(unittest.TestCase):
               "Office tools (e.g., Excel, Word).\nBLS certification.")
         t = rr.split_keyword_tiers(["Epic", "Cerner", "Excel", "Word", "BLS"], jd, master_text="Charted in Cerner")
         self.assertIn("Cerner", t["must_have"])
-        self.assertIn("BLS", t["must_have"])
+        self.assertIn("BLS", t["unheld_credentials"])            # never claimed unless listed
+        self.assertNotIn("BLS", t["must_have"] + t["nice_to_have"])
         self.assertTrue({"Epic", "Excel", "Word"} <= set(t["nice_to_have"]))
 
     def test_llm_json_with_trailing_data_parses(self):

@@ -6632,6 +6632,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                     docx_path=doc_path if after_eval.get("source") == "delivered_docx" else None,
                     jd_text=jd_text,
                     company=company,
+                    confirmed_text=custom_bullets or "",
                 )
                 _c = final_report["counts"]
                 send_log(7, "Resume Report",

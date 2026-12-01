@@ -89,7 +89,89 @@ def keyword_alternative_groups(keywords: Iterable[Any], jd_text: str) -> list[li
     return groups
 
 
-def split_keyword_tiers(keywords: Iterable[Any], jd_text: str, master_text: str = "") -> dict[str, list[str]]:
+def split_keyword_tiers(keywords: Iterable[Any], jd_text: str, master_text: str = "",
+                        confirmed_text: str = "") -> dict[str, list[str]]:
+    """Tiers for the resume, plus what the candidate can honestly claim.
+
+    must_have / nice_to_have: see _split_required. Then, when the candidate's
+    history is known (master resume plus any experience they typed for this
+    run), job TOOLS they have never shown move out of must_have: they go in
+    Skills (ATS scanners read it) but never into a bullet or the summary, where
+    a recruiter reads them as padding and an interviewer will probe them.
+    Concepts ("data modeling", "stakeholder management") stay: re-wording real
+    work in the job's vocabulary is not a new claim. Credentials the candidate
+    does not list (PMP, RN licence) are never added anywhere.
+
+    Extra keys: unconfirmed_tools (all job tools they have not shown),
+    skills_only (the required ones among them), unheld_credentials."""
+    tiers = _split_required(keywords, jd_text, master_text)
+    evidence = "\n".join(t for t in (master_text, confirmed_text) if t)
+    tiers.update({"unconfirmed_tools": [], "skills_only": [], "unheld_credentials": []})
+    if not evidence.strip():
+        return tiers
+    for k in tiers["must_have"] + tiers["nice_to_have"]:
+        if keyword_present(k, evidence, allow_aliases=True):
+            continue
+        if is_credential_keyword(k):
+            tiers["unheld_credentials"].append(k)
+        elif is_tool_keyword(k):
+            tiers["unconfirmed_tools"].append(k)
+    held_back = set(tiers["unheld_credentials"])
+    tiers["skills_only"] = [k for k in tiers["must_have"] if k in tiers["unconfirmed_tools"]]
+    tiers["must_have"] = [k for k in tiers["must_have"] if k not in held_back and k not in tiers["skills_only"]]
+    tiers["nice_to_have"] = [k for k in tiers["nice_to_have"] if k not in held_back] + tiers["skills_only"]
+    return tiers
+
+
+# Words that make a keyword a practice or area of work rather than a product.
+_CONCEPT_WORDS = re.compile(
+    r"\b(?:management|manage|modell?ing|models?|analysis|analytics|design|development|testing|tests?|communication|"
+    r"leadership|strategy|planning|engineering|architecture|governance|quality|reporting|optimi[sz]ation|"
+    r"collaboration|documentation|operations|support|security|compliance|research|mentoring|automation|integration|"
+    r"pipelines?|warehousing|visuali[sz]ation|storytelling|forecasting|budgeting|stakeholders?|agile|scrum|kanban|"
+    r"learning|science|intelligence|statistics|care|sales|marketing|accounting|auditing|onboarding|training|"
+    r"troubleshooting|monitoring|observability|lineage|cataloging|ingestion|transformation|processing|mining|"
+    r"methodolog\w*|practices?|principles|skills|experience|problem[- ]solving|ownership|cross[- ]functional)\b", re.I)
+# Acronyms naming a kind of work or system, not a product someone could not have used.
+_GENERIC_ACRONYMS = {"iac", "infrastructure as code", "etl", "elt", "ci/cd", "cicd", "api", "apis", "rest", "kpi", "kpis", "sla", "slas", "ehr", "emr",
+                     "crm", "erp", "bi", "qa", "ux", "ui", "saas", "b2b", "b2c", "okr", "okrs", "ml", "ai", "nlp",
+                     "oop", "sdlc", "mvp", "roi", "p&l", "seo", "sem", "hris", "ats", "pos", "olap", "oltp", "cdc"}
+# Products usually written in lowercase, which the capital-letter test would miss.
+_LOWERCASE_TOOLS = {"dbt", "pandas", "numpy", "pytorch", "tensorflow", "scikit-learn", "sklearn", "spark", "pyspark",
+                    "kafka", "airflow", "docker", "kubernetes", "terraform", "git", "jira", "excel", "tableau",
+                    "snowflake", "bigquery", "redshift", "postgres", "postgresql", "mysql", "mongodb", "redis",
+                    "react", "vue", "angular", "node", "node.js", "django", "flask", "fastapi", "keras", "matplotlib",
+                    "airbyte", "fivetran", "dagster", "prefect", "looker", "metabase", "hex", "sigma", "databricks",
+                    "salesforce", "hubspot", "quickbooks", "sap", "workday", "netsuite", "figma", "jenkins", "ansible"}
+_CREDENTIAL = re.compile(
+    r"\b(?:certifi\w*|certified|licen[cs]\w*|accredit\w*|board[- ]certified|PMP|CAPM|CPA|CFA|CMA|CIA|CISSP|CISA|CISM|"
+    r"CEH|OSCP|CCNA|CCNP|CCIE|CompTIA|Security\+|Network\+|A\+|SHRM-?C?P?|PHR|SPHR|RN|LPN|BSN|NP|BLS|ACLS|PALS|"
+    r"NREMT|CDL|Six Sigma|Lean Six Sigma|CSM|PSM|SAFe|ITIL|PE license|Series \d+)(?![\w+])", re.I)
+
+
+def is_credential_keyword(keyword: str) -> bool:
+    """A certification or licence: never claimed unless the candidate lists it."""
+    k = str(keyword or "").strip()
+    # The short acronyms are only credentials in capitals ("RN", not "rn" inside a word).
+    m = _CREDENTIAL.search(k)
+    return bool(m) and (len(m.group(0)) > 3 or m.group(0).isupper() or not m.group(0).isalpha())
+
+
+def is_tool_keyword(keyword: str) -> bool:
+    """A named product, platform, language or system (Snowflake, Epic, Python,
+    Salesforce) as opposed to a practice ("data modeling", "patient care")."""
+    k = str(keyword or "").strip()
+    low = k.lower()
+    if not k or low in _GENERIC_ACRONYMS:
+        return False
+    if low in _LOWERCASE_TOOLS or low in _SYN_INDEX and not _CONCEPT_WORDS.search(k):
+        return True
+    if _CONCEPT_WORDS.search(k):
+        return False
+    return bool(re.search(r"[A-Z]|\d|[+#]|\w\.\w", k))
+
+
+def _split_required(keywords: Iterable[Any], jd_text: str, master_text: str = "") -> dict[str, list[str]]:
     """must_have: the JD asks for it in at least one sentence outside a nice-to-have
     section without softening words. nice_to_have: every mention is softened
     ("a plus", "preferred", "familiarity with") or sits under a Nice-to-have heading.
@@ -1056,25 +1138,30 @@ def drop_duplicate_bullets(final: dict, keywords: list[str]) -> tuple[dict, list
     return out, dropped
 
 
-def unevidenced_skills(master: dict, final: dict) -> list[str]:
+def unevidenced_skills(master: dict, final: dict, exempt: Optional[list[str]] = None) -> list[str]:
     """Skills the master resume never mentions and no bullet or the summary
-    shows being used: claims with nothing behind them."""
+    shows being used: claims with nothing behind them. `exempt` are tools the
+    job requires that are deliberately listed in Skills only (for the ATS scan);
+    they are not padding."""
     from ats_scoring import resume_prose_text
     master_text = resume_json_text(master or {})
     prose = resume_prose_text(final)
+    ex = {k for e in (exempt or []) for k in skill_keys(str(e))}
     return [str(s) for s in (final.get("skills") or [])
-            if not keyword_present(str(s), master_text, allow_aliases=True) and not keyword_present(str(s), prose)]
+            if not keyword_present(str(s), master_text, allow_aliases=True) and not keyword_present(str(s), prose)
+            and not (skill_keys(str(s)) & ex)]
 
 
 def cap_unevidenced_skills(final: dict, master: dict, keywords: list[str],
-                           limit: int = MAX_UNEVIDENCED_SKILLS) -> tuple[list[str], list[str]]:
+                           limit: int = MAX_UNEVIDENCED_SKILLS,
+                           exempt: Optional[list[str]] = None) -> tuple[list[str], list[str]]:
     """Keep the Skills list honest: a skill with no evidence anywhere stays only
     if it is a job keyword, and then only the first `limit` of them in the order
     given (pass keywords must-have first). Skills that are neither in the master,
     nor used in a bullet, nor asked for by the job are dropped.
     Returns (skills, dropped)."""
     skills = [str(s) for s in (final.get("skills") or [])]
-    bare = set(unevidenced_skills(master, final))
+    bare = set(unevidenced_skills(master, final, exempt=exempt))
     if not bare:
         return skills, []
     rank: dict[str, int] = {}
@@ -1146,3 +1233,120 @@ def overloaded_roles(master: dict, final: dict, keywords: list[str]) -> list[dic
         if len(hits) > new_keyword_cap(i):
             out.append({"company": e.get("company", ""), "keywords": hits, "limit": new_keyword_cap(i)})
     return out
+
+
+# ── Tools the candidate has not shown: Skills only ───────────────────────────
+# A tool the master resume never shows, placed in a bullet, is the "credibility
+# gap" recruiters flag first ("they used Fabric, not Snowflake"). Such tools are
+# listed in Skills (ATS scanners read it) and taken out of bullets and the summary.
+
+_TOOL_NOUNS = (r"(?:connectors?|pipelines?|jobs?|dags?|tasks?|models?|tables?|dashboards?|reports?|platform|"
+               r"warehouse|cluster|workflows?|instances?|environment|stack|integration|scripts?|queries|apis?)")
+
+
+def unconfirmed_tool_lines(final: dict, tools: list[str]) -> list[dict]:
+    """Summary/bullets that claim a job tool the candidate has not shown."""
+    out = []
+    for where, text in _prose_units(final):
+        hits = [t for t in tools if keyword_present(t, text)]
+        if hits:
+            out.append({"company": where, "bullet": text, "tools": hits})
+    return out
+
+
+def _strip_tool(text: str, tool: str) -> str:
+    """Take one tool out of a sentence the way an editor would: from a list
+    ("Power BI and Tableau dashboards" -> "Power BI dashboards"), or a trailing
+    "using/in/with <tool>" phrase. Returns the text unchanged if no safe cut fits."""
+    t = re.escape(tool)
+    b, e = r"(?<![\w+#.-])", r"(?![\w+#-])"
+    cuts = [
+        rf"\(\s*{b}{t}{e}\s*\)",
+        # "A, Tool, and B" -> "A and B"
+        (rf",\s*{b}{t}{e},\s*(and|or)\s+", r" \1 "),
+        # "Power BI and Tableau dashboards" -> "Power BI dashboards" (the noun is shared)
+        rf",?\s*\b(?:and|or|&)\s+{b}{t}{e}(?=\s|[,.;]|$)",
+        rf"{b}{t}{e}(?:\s+{_TOOL_NOUNS})?\s*(?:,\s*(?:and\s+|or\s+)?|\s+and\s+|\s+or\s+|\s*/\s*|\s*&\s*)",
+        rf",?\s*\b(?:using|with|via|on|in|into|through|across)\s+(?:the\s+)?{b}{t}{e}(?:\s+{_TOOL_NOUNS})?"
+        rf"(?=\s*(?:[,.;]|$|\b(?:to|for|and|across|with|so|that|while)\b))",
+    ]
+    for cut in cuts:
+        pattern, repl = cut if isinstance(cut, tuple) else (cut, " ")
+        new = re.sub(pattern, repl, text, count=1, flags=re.I)
+        if new != text:
+            return clean_text_artifacts(new)
+    return text
+
+
+def strip_unconfirmed_tools(final: dict, master: dict, tools: list[str]) -> tuple[dict, list[str]]:
+    """Remove job tools the candidate has not shown from bullets and the summary
+    (they stay in Skills). A line that cannot be cut cleanly goes back to its
+    closest master bullet, or is dropped if the role keeps enough bullets.
+    Returns (resume, notes)."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    notes: list[str] = []
+    tools = [t for t in dict.fromkeys(tools or []) if str(t).strip()]
+    if not tools:
+        return out, notes
+
+    def cut(text: str) -> tuple[str, list[str]]:
+        removed = []
+        for t in tools:
+            for _ in range(3):
+                if not keyword_present(t, text):
+                    break
+                new = _strip_tool(text, t)
+                if new == text:
+                    break
+                text = new
+            if not keyword_present(t, text):
+                removed.append(t)
+        return text, removed
+
+    def clean_line(text: str, original: str) -> bool:
+        probe = {"experience": [{"company": "x", "bullets": [text]}]}
+        return (not any(keyword_present(t, text) for t in tools) and len(text.split()) >= 6
+                and not artifact_issues(probe) and text != original)
+
+    summary = str(out.get("summary") or "")
+    if summary and any(keyword_present(t, summary) for t in tools):
+        sentences = re.split(r"(?<=[.!?])\s+", summary)
+        kept = []
+        for s in sentences:
+            if not any(keyword_present(t, s) for t in tools):
+                kept.append(s)
+                continue
+            new, removed = cut(s)
+            if clean_line(new, s):
+                kept.append(new)
+        if kept:
+            out["summary"] = " ".join(kept)
+            notes.append("Summary: kept tools you have not shown out of the summary (they are in Skills).")
+
+    for e, mb in _role_pairs(master or {}, out):
+        bl = [str(b) for b in (e.get("bullets") or [])]
+        if not any(keyword_present(t, b) for b in bl for t in tools):
+            continue
+        new_bl: list[str] = []
+        for i, b in enumerate(bl):
+            hits = [t for t in tools if keyword_present(t, b)]
+            if not hits:
+                new_bl.append(b)
+                continue
+            new, removed = cut(b)
+            if clean_line(new, b):
+                new_bl.append(new)
+                notes.append(f"{e.get('company', '')}: removed {', '.join(removed)} from a bullet (in Skills instead).")
+                continue
+            shown = set(new_bl) | set(bl[i + 1:])
+            options = [m for m in mb if m not in shown]
+            if options:
+                new_bl.append(max(options, key=lambda m: len(_content_words(b) & _content_words(m))))
+                notes.append(f"{e.get('company', '')}: restored your real bullet in place of one claiming {', '.join(hits)}.")
+            elif len(new_bl) + len(bl) - i - 1 >= MIN_BULLETS_PER_ROLE:
+                notes.append(f"{e.get('company', '')}: dropped a bullet claiming {', '.join(hits)}.")
+            else:
+                new_bl.append(b)
+        e["bullets"] = new_bl
+    return out, notes

@@ -45,8 +45,9 @@ def _view(resume: dict) -> dict:
 
 
 def build_prompt(resume: dict, master: dict, jd_text: str, role: str, company: str,
-                 keywords: Optional[list] = None) -> str:
-    keywords = [str(k) for k in (keywords or [])]
+                 keywords: Optional[list] = None, unshown_tools: Optional[list] = None) -> str:
+    unshown = [str(k) for k in (unshown_tools or [])]
+    keywords = [str(k) for k in (keywords or []) if str(k) not in unshown]
     master_view = {k: v for k, v in _view(master).items() if k != "summary"}
     return f"""You are a skeptical senior recruiter and the hiring manager for "{role}" at {company}.
 A candidate tailored their resume to this job. Judge it as you would before deciding whether to call them:
@@ -54,14 +55,14 @@ A candidate tailored their resume to this job. Judge it as you would before deci
 2. Will it pass the ATS keyword screen?
 3. How likely is an interview, and what would make you hesitate?
 
-The candidate's MASTER RESUME is their real history. The tailored resume deliberately CONVERTS that history toward
-this job: the job's keywords ({", ".join(keywords[:40]) or "see the posting"}) are attached to the candidate's real work
-on purpose, so a job keyword alone is NOT a flag just because the master does not name it. Flag a keyword's placement
-only when it is not believable: wrong era for the dates, wrong industry for that company, beyond the title's
-seniority, crammed in with other tools, or it inflates the scope of the real work. Never ask to delete a job keyword
-from a line; propose a more believable wording of the same line that keeps it, or use "candidate" to ask whether they
-have really used it. Other content the master does not support (new numbers, new duties, new tools outside the job's
-keywords) IS a credibility risk.
+The candidate's MASTER RESUME is their real history. The tailored resume re-words that real work in this job's
+vocabulary ({", ".join(keywords[:40]) or "see the posting"}) on purpose; re-wording real work is fine. Flag a
+keyword's placement only when it is not believable: wrong era for the dates, wrong industry for that company, beyond
+the title's seniority, crammed in with other tools, or it inflates the scope of the real work.
+Job tools the candidate has NOT shown ({", ".join(unshown) or "none"}) are deliberately listed in Skills only, so ATS
+scans find them; do NOT flag them in Skills. DO flag any bullet or summary line that claims one of them as work done,
+and rewrite it with the tools the master really shows for that role.
+Anything else the master does not support (new numbers, new duties, other new tools) IS a credibility risk.
 
 Flag every problem a careful reviewer would raise, for example:
 - artifact: unfinished placeholders ("X%", "[metric]"), awkward or broken edits, grammar slips, doubled words
@@ -141,10 +142,10 @@ def normalize_review(raw: Any) -> Optional[dict]:
 
 
 def review(resume: dict, master: dict, jd_text: str, role: str, company: str, keywords: Optional[list] = None,
-           llm: Optional[Callable[..., Any]] = None) -> Optional[dict]:
+           llm: Optional[Callable[..., Any]] = None, unshown_tools: Optional[list] = None) -> Optional[dict]:
     if llm is None:
         from danis_engine import _call_json_llm as llm
-    raw = llm(build_prompt(resume, master, jd_text, role, company, keywords), temperature=0.2, max_tokens=8192, label="Recruiter Review")
+    raw = llm(build_prompt(resume, master, jd_text, role, company, keywords, unshown_tools), temperature=0.2, max_tokens=8192, label="Recruiter Review")
     return normalize_review(raw)
 
 
@@ -181,7 +182,7 @@ def locate(resume: dict, line: str) -> Optional[tuple]:
 
 
 def _line_problems(new: str, old: str, where: str, role_master: list[str], master: dict,
-                   jd_core: str, keywords: list[str]) -> list[str]:
+                   jd_core: str, keywords: list[str], unshown: Optional[list[str]] = None) -> list[str]:
     """Why a proposed line is not acceptable (empty list = acceptable)."""
     why = []
     if not new or len(new.split()) < 4:
@@ -202,7 +203,12 @@ def _line_problems(new: str, old: str, where: str, role_master: list[str], maste
         why.append(f"inflated wording ('{m.group(0)}')")
     if jd_core and rr.copied_jd_phrases(probe, jd_core, master):
         why.append("copies the job posting")
-    dropped = [k for k in keywords if keyword_present(k, old) and not keyword_present(k, new)]
+    unshown = list(unshown or [])
+    # Taking a tool the candidate has not shown out of a line is the fix, not a loss.
+    dropped = [k for k in keywords if k not in unshown and keyword_present(k, old) and not keyword_present(k, new)]
+    claims = [k for k in unshown if keyword_present(k, new)]
+    if claims:
+        why.append("claims a tool your master resume does not show: " + ", ".join(claims))
     if dropped:
         why.append("drops job keyword(s) the line carried: " + ", ".join(dropped))
     added = [k for k in keywords if keyword_present(k, new) and not keyword_present(k, old)
@@ -217,7 +223,8 @@ def _line_problems(new: str, old: str, where: str, role_master: list[str], maste
 
 def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], must_have: list[str],
                 jd_text: str, company: str, report_fn: Callable[[dict], dict],
-                shape_fn: Callable[[dict], dict] = lambda r: r) -> tuple[dict, list[dict], list[dict]]:
+                shape_fn: Callable[[dict], dict] = lambda r: r,
+                unshown_tools: Optional[list[str]] = None) -> tuple[dict, list[dict], list[dict]]:
     """Apply the review's rewrite/remove fixes one at a time, keeping each only if
     the line passes the rules and the measured report does not get worse.
     Returns (resume, applied, rejected)."""
@@ -248,7 +255,7 @@ def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], m
                 del roles[i]["bullets"][j]
             else:
                 mb = [str(b) for b in (master_roles[i].get("bullets") or [])] if i < len(master_roles) else []
-                why = _line_problems(f["rewrite"], old, "bullet", mb, master, jd_core, keywords)
+                why = _line_problems(f["rewrite"], old, "bullet", mb, master, jd_core, keywords, unshown_tools)
                 if why:
                     rejected.append({**f, "why": "; ".join(why)})
                     continue
@@ -264,7 +271,7 @@ def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], m
                     continue
             else:
                 new_summary = summary[:a] + f["rewrite"] + summary[b:]
-                why = _line_problems(new_summary, summary, "summary", [], master, jd_core, keywords)
+                why = _line_problems(new_summary, summary, "summary", [], master, jd_core, keywords, unshown_tools)
                 if why:
                     rejected.append({**f, "why": "; ".join(why)})
                     continue
@@ -296,9 +303,10 @@ def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], m
 def run(resume: dict, master: dict, *, jd_text: str, role: str, company: str, keywords: list[str],
         must_have: list[str], report_fn: Callable[[dict], dict], shape_fn: Callable[[dict], dict] = lambda r: r,
         log: Callable[..., None] = lambda *a, **k: None,
-        llm: Optional[Callable[..., Any]] = None) -> tuple[dict, Optional[dict]]:
+        llm: Optional[Callable[..., Any]] = None,
+        unshown_tools: Optional[list[str]] = None) -> tuple[dict, Optional[dict]]:
     """Review, fix what can be fixed safely, re-review. Returns (resume, summary)."""
-    first = review(resume, master, jd_text, role, company, keywords, llm=llm)
+    first = review(resume, master, jd_text, role, company, keywords, llm=llm, unshown_tools=unshown_tools)
     if not first:
         log("The recruiter review could not run (model unavailable); the resume is unchanged.", "warning")
         return resume, None
@@ -306,11 +314,12 @@ def run(resume: dict, master: dict, *, jd_text: str, role: str, company: str, ke
         f"{first['interview_probability']}%. {len(first['flags'])} flag(s): "
         + "; ".join(f["problem"][:80] for f in first["flags"][:4]), "working")
     fixed, applied, rejected = apply_fixes(resume, master, first, keywords=keywords, must_have=must_have,
-                                           jd_text=jd_text, company=company, report_fn=report_fn, shape_fn=shape_fn)
+                                           jd_text=jd_text, company=company, report_fn=report_fn, shape_fn=shape_fn,
+                                           unshown_tools=unshown_tools)
     final = first
     if applied:
         log(f"Applied {len(applied)} fix(es); {len(rejected)} suggestion(s) rejected by the rules. Re-reviewing...", "working")
-        final = review(fixed, master, jd_text, role, company, keywords, llm=llm) or first
+        final = review(fixed, master, jd_text, role, company, keywords, llm=llm, unshown_tools=unshown_tools) or first
     still = [f for f in final["flags"] if f["action"] != "candidate"] if final is not first else \
         [f for f in first["flags"] if f["action"] != "candidate" and not any(a["problem"] == f["problem"] for a in applied)]
     summary = {

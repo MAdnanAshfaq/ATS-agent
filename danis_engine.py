@@ -296,6 +296,7 @@ def run_writer_phase(
     must_have: Optional[list[str]] = None,
     nice_to_have: Optional[list[str]] = None,
     core_themes: Optional[list[str]] = None,
+    unshown_tools: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """
     Role 2: Writer.
@@ -450,6 +451,9 @@ MUST-HAVE KEYWORDS (each verbatim in a bullet or the summary):
 
 NICE-TO-HAVE KEYWORDS (Skills only, unless the master already shows them):
 {json.dumps(nice_list, ensure_ascii=False)}
+
+TOOLS THE CANDIDATE HAS NOT SHOWN (Skills list ONLY; never in a bullet or the summary, an interviewer would expose it; describe that work with the tools the master really shows):
+{json.dumps(list(unshown_tools or []), ensure_ascii=False)}
 
 CORE THEMES (show each in the summary or a recent-role bullet):
 {json.dumps(themes_list, ensure_ascii=False)}
@@ -699,6 +703,7 @@ If a line has an unfinished placeholder ("X%", "[metric]", "N users", "TBD"), le
 If a keyword is repeated in too many lines, keep it only in the lines where it did the most, and rewrite the others to say what that work actually did.
 If a phrase is reused across lines, or two bullets say nearly the same thing, give each bullet its own distinct work from the MASTER RESUME, or merge the two into one.
 If a line uses inflated wording ("expert in", "extensive experience", "proven track record") or claims more years than the dates show, replace it with the concrete fact behind it.
+If a line "claims" a tool your master resume does not show, take that tool out of the line and describe the same work with the tools the MASTER RESUME shows for that role (the tool stays in Skills).
 If a role names too many tools its master never showed, keep the ones the job needs most there and take the others out of that role's bullets (they stay in Skills).
 
 Return the fully corrected resume as valid JSON."""
@@ -984,8 +989,19 @@ def execute_danis_engine_pipeline(
     # The report uses the same split, so "covered" means the same thing everywhere.
     import resume_rules as rr
     from ats_scoring import resume_json_text as _rjt
-    tiers = rr.split_keyword_tiers(all_targets, jd_text, master_text=_rjt(base_resume or {}))
+    tiers = rr.split_keyword_tiers(all_targets, jd_text, master_text=_rjt(base_resume or {}),
+                                   confirmed_text=custom_bullets or "")
     must_have, nice_to_have = tiers["must_have"], tiers["nice_to_have"]
+    unconfirmed_tools = tiers["unconfirmed_tools"]
+    skills_only = tiers["skills_only"]
+    unheld_credentials = tiers["unheld_credentials"]
+    if unconfirmed_tools or unheld_credentials:
+        log(4, "Honest Claims",
+            (f"Tools your master resume does not show go in Skills only, never in your experience: {', '.join(unconfirmed_tools)}. "
+             if unconfirmed_tools else "")
+            + (f"Credentials you do not list are not added: {', '.join(unheld_credentials)}." if unheld_credentials else ""),
+            data={"unconfirmed_tools": unconfirmed_tools, "skills_only": skills_only,
+                  "unheld_credentials": unheld_credentials}, status="success")
     core_themes = rr.extract_core_themes(jd_text, company=company)
     log(4, "Keyword Tiers",
         f"{len(must_have)} must-have keyword(s) for bullets, {len(nice_to_have)} nice-to-have for Skills"
@@ -1017,6 +1033,7 @@ def execute_danis_engine_pipeline(
         must_have=must_have,
         nice_to_have=nice_to_have,
         core_themes=core_themes,
+        unshown_tools=unconfirmed_tools,
     )
     log(4, "Dani's Writer", f"Draft created with strict human-voice protocols & {profile.display_name} phrasing rules.", status="success")
 
@@ -1205,9 +1222,12 @@ def execute_danis_engine_pipeline(
 
     # Every target keyword is listed in Skills with the JD's spelling (literal ATS match).
     from ats_scoring import keyword_present
+    final_skills = [s for s in final_skills if s not in unheld_credentials]
     skills_blob = "\n".join(final_skills)
     for kw in all_targets:
         kw_clean = str(kw).strip()
+        if kw_clean in unheld_credentials:
+            continue
         if kw_clean and len(kw_clean.split()) <= 4 and not keyword_present(kw_clean, skills_blob):
             final_skills.append(kw_clean)
             skills_blob += "\n" + kw_clean
@@ -1222,6 +1242,9 @@ def execute_danis_engine_pipeline(
         Skills list, and trim bullets to the per-role, total and length limits."""
         from ats_scoring import resume_prose_text
         shaped = rr.clean_resume_artifacts(rr.normalize_tense(resume))
+        shaped, honest = rr.strip_unconfirmed_tools(shaped, base_resume, unconfirmed_tools)
+        if honest:
+            log(5, "Honest Claims", " ".join(dict.fromkeys(honest)), status="success")
         shaped, repaired = rr.repair_placeholders(shaped, base_resume)
         if repaired:
             log(5, "Polish", "Removed unfinished placeholders: " + " ".join(repaired), status="success")
@@ -1232,7 +1255,7 @@ def execute_danis_engine_pipeline(
         shaped, dropped = rr.trim_bullets(shaped, base_resume, must_have, nice_to_have, core_themes)
         shaped["skills"] = rr.dedupe_skills(shaped.get("skills") or [], jd_text)
         shaped["skills"], padded = rr.cap_unevidenced_skills(
-            shaped, base_resume, list(must_have) + list(nice_to_have) + list(all_targets))
+            shaped, base_resume, list(must_have) + list(nice_to_have) + list(all_targets), exempt=skills_only)
         if padded:
             log(5, "Padding", f"Left {len(padded)} skill(s) out of Skills because nothing in the resume backs them: "
                 + ", ".join(padded), data={"dropped": padded}, status="success")
@@ -1248,7 +1271,8 @@ def execute_danis_engine_pipeline(
     # run here, and everything the pipeline is allowed to fix is fixed before
     # delivery, so a later audit does not rediscover it.
     from resume_report import build_resume_report
-    report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
+    report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
+                                 confirmed_text=custom_bullets or "")
 
     def _must_gaps(rep: dict) -> int:
         return len([k for k in rep["keywords_missing"] if k in must_have]) + \
@@ -1266,7 +1290,8 @@ def execute_danis_engine_pipeline(
             unstuffed, n_fixed = run_unstuff_phase(merged, base_resume, all_targets, must_have, role, core_themes)
             if n_fixed:
                 unstuffed = _shape(unstuffed)
-                un_report = build_resume_report(unstuffed, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
+                un_report = build_resume_report(unstuffed, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
+                                 confirmed_text=custom_bullets or "")
                 if _must_gaps(un_report) <= _must_gaps(report) and un_report["counts"]["blocker"] <= report["counts"]["blocker"] \
                         and un_report["counts"]["pipeline_fixable"] < report["counts"]["pipeline_fixable"]:
                     merged, report = unstuffed, un_report
@@ -1288,7 +1313,8 @@ def execute_danis_engine_pipeline(
                                   ats_profile=profile, jd_keywords=all_targets, extra_findings=era_or_kw,
                                   base_resume=base_resume)
         candidate = _shape(_merge_text_edits(merged, edited))
-        new_report = build_resume_report(candidate, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
+        new_report = build_resume_report(candidate, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
+                                 confirmed_text=custom_bullets or "")
         lost_kw = len(new_report["keywords_missing"]) > len(report["keywords_missing"]) or \
             _must_gaps(new_report) > _must_gaps(report)
         if lost_kw:
@@ -1301,7 +1327,8 @@ def execute_danis_engine_pipeline(
                 log(5, "Final Quality Gate", f"Re-placing {len(lost)} keyword(s) the rewrite dropped: {', '.join(lost)}", status="working")
                 repaired = _shape(deterministic_voice_cleanup(
                     run_keyword_weave_phase(candidate, lost, keyword_contexts=keyword_contexts, role=role, company=company)))
-                rep2 = build_resume_report(repaired, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
+                rep2 = build_resume_report(repaired, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
+                                 confirmed_text=custom_bullets or "")
                 if _must_gaps(rep2) <= _must_gaps(report) and len(rep2["keywords_missing"]) <= len(report["keywords_missing"]):
                     candidate, new_report, lost_kw = repaired, rep2, False
         improved = (new_report["counts"]["blocker"] <= report["counts"]["blocker"]
@@ -1331,12 +1358,14 @@ def execute_danis_engine_pipeline(
         try:
             merged, recruiter_summary = recruiter_review.run(
                 merged, base_resume, jd_text=jd_text, role=role, company=company, keywords=all_targets,
-                must_have=must_have, shape_fn=_shape,
-                report_fn=lambda r: build_resume_report(r, base_resume, all_targets, role, profile, jd_text=jd_text, company=company),
+                must_have=must_have, shape_fn=_shape, unshown_tools=unconfirmed_tools,
+                report_fn=lambda r: build_resume_report(r, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
+                                 confirmed_text=custom_bullets or ""),
                 log=lambda msg, status="working": log(6, "Recruiter Review", msg,
                                                       data=None, status=status))
             if recruiter_summary:
-                report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text, company=company)
+                report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
+                                 confirmed_text=custom_bullets or "")
                 log(6, "Recruiter Review", "Review complete.", data={"recruiter_review": recruiter_summary},
                     status="success" if not recruiter_summary["remaining"] else "warning")
         except Exception as review_err:

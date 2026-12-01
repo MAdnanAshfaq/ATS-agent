@@ -142,12 +142,16 @@ def build_resume_report(
     docx_path: Optional[str] = None,
     jd_text: str = "",
     company: str = "",
+    confirmed_text: str = "",
 ) -> dict[str, Any]:
     """Measure a tailored resume. Same inputs always give the same report.
 
     Coverage and believability are reported side by side: must-have keywords must
     appear in bullets, nice-to-have keywords may sit in Skills only, and the
-    believability checks (eras, stuffing, new numbers, length caps) guard the other side."""
+    believability checks (eras, stuffing, new numbers, length caps) guard the other side.
+
+    confirmed_text: experience the candidate typed for this run (custom bullets);
+    tools named there count as theirs, like tools in the master resume."""
     from human_voice_audit import audit_ats_compliance, audit_resume_dict
     from platform_rules import get_profile, get_safe_mode_profile
     import resume_rules as rr
@@ -155,9 +159,12 @@ def build_resume_report(
     resume = resume if isinstance(resume, dict) else {}
     base = base_resume or {}
     keywords = [str(k).strip() for k in (keywords or []) if str(k).strip()]
-    tiers = (rr.split_keyword_tiers(keywords, jd_text, master_text=resume_json_text(base)) if jd_text
-             else {"must_have": list(keywords), "nice_to_have": []})
+    tiers = (rr.split_keyword_tiers(keywords, jd_text, master_text=resume_json_text(base), confirmed_text=confirmed_text)
+             if jd_text else {"must_have": list(keywords), "nice_to_have": []})
     must, nice = tiers["must_have"], tiers["nice_to_have"]
+    unconfirmed = tiers.get("unconfirmed_tools") or []
+    skills_only = tiers.get("skills_only") or []
+    unheld = tiers.get("unheld_credentials") or []
     themes = rr.extract_core_themes(jd_text, company=company) if jd_text else []
     profile = platform
     if profile is None or isinstance(profile, str):
@@ -188,7 +195,7 @@ def build_resume_report(
     if nice_missing_file:
         # Skills already hold as many unbacked tools as is credible: leaving the
         # rest out is the padding rule working, so it is the candidate's call.
-        if base and len(rr.unevidenced_skills(base, resume)) >= rr.MAX_UNEVIDENCED_SKILLS:
+        if base and len(rr.unevidenced_skills(base, resume, exempt=skills_only)) >= rr.MAX_UNEVIDENCED_SKILLS:
             add("info", "keywords", "you",
                 f"Left out of Skills because nothing in your resume backs them (add them to your master resume if you "
                 f"have used them): {', '.join(nice_missing_file)}.")
@@ -301,11 +308,27 @@ def build_resume_report(
             f"Two bullets {'at ' + d['company'] if d['same_role'] else 'in different roles'} say nearly the same thing; "
             f"merge them or make the second about different work: '{d['first'][:70]}' / '{d['bullet'][:70]}'")
     # ── Padding: claims with nothing behind them ──────────────────────────────
-    bare = rr.unevidenced_skills(base, resume) if base else []
+    bare = rr.unevidenced_skills(base, resume, exempt=skills_only) if base else []
     if len(bare) > rr.MAX_UNEVIDENCED_SKILLS:
         add("warning", "padding", "pipeline",
             f"{len(bare)} skills appear nowhere in your experience or master resume (limit {rr.MAX_UNEVIDENCED_SKILLS}); "
             f"a recruiter reads that as padding: {', '.join(bare)}.")
+    claimed = rr.unconfirmed_tool_lines(resume, unconfirmed)
+    for c in claimed:
+        add("warning", "padding", "pipeline",
+            f"{'The summary' if c['company'] == 'Summary' else 'A bullet at ' + c['company']} claims "
+            f"{', '.join(c['tools'])}, which your master resume does not show you using. An interviewer will ask about "
+            f"it; keep it in Skills and describe the work with the tools you really used: '{c['bullet'][:90]}'")
+    if skills_only:
+        add("info", "keywords", "you",
+            f"The job asks for {', '.join(skills_only)}. They are in your Skills (so ATS scans find them) but not in "
+            f"your experience, because your master resume does not show you using them. If you have used one, add it "
+            f"to your master resume (Skills or a bullet) or to this run's experience notes, and it will be written into "
+            f"your experience.")
+    if unheld:
+        add("info", "keywords", "you",
+            f"The job asks for {', '.join(unheld)}, which your master resume does not list, so it was not added. "
+            f"If you hold it, add it to your master resume.")
     inflated = rr.inflated_claims(resume, base) if base else []
     for ic in inflated:
         add("warning", "padding", "pipeline",
@@ -367,6 +390,9 @@ def build_resume_report(
         "keywords_skills_only": must_not_in_bullets + nice_skills_only,
         "must_have": must,
         "nice_to_have": nice,
+        "skills_only_required": skills_only,
+        "unconfirmed_tools": unconfirmed,
+        "unheld_credentials": unheld,
         "core_themes": themes,
         "score_source": source,
         "coverage": {
@@ -390,6 +416,7 @@ def build_resume_report(
             "near_duplicate_bullets": len(dups),
             "unevidenced_skills": len(bare),
             "inflated_claims": len(inflated),
+            "unconfirmed_tool_claims": len(claimed),
             "overloaded_roles": len(overloaded),
             "new_numeric_claims": len(claims),
             "bullets_total": total_bullets,
