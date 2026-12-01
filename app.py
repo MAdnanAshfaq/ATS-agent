@@ -5334,7 +5334,7 @@ def refine_resume_api():
                 import resume_rules as _rr
                 _kws = _stored_job_keywords(company)
                 refined_resume, _notes = _rr.apply_system_rules(
-                    refined_resume, base_resume, keywords=_kws, jd_text=jd_text, confirmed_text=instruction)
+                    refined_resume, base_resume, keywords=_kws, jd_text=jd_text, confirmed_text=instruction, role=role or "")
                 if _notes:
                     change_summary = f"{change_summary} System rules: {' '.join(dict.fromkeys(_notes))}"
             except Exception as _rule_err:

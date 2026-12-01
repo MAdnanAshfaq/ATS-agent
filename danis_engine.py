@@ -418,7 +418,8 @@ WHAT YOU WRITE:
    - A role names at most {_rr.NEW_KEYWORDS_PER_ROLE[0]} (most recent), {_rr.NEW_KEYWORDS_PER_ROLE[1]} (second) or {_rr.NEW_KEYWORDS_PER_ROLE[2]} (older roles) tools its master bullets never showed.
    - Skills: the master's skills plus the job's keywords; never other tools the resume does not show.
 8. IMPACT, SCALE, HIERARCHY, OWNERSHIP:
-   - Lead each bullet with what changed because of the work (what it enabled, who used it, what it replaced or prevented), then how. Use only results the master gives for that role.
+   - Show what the work was for or what it changed, using only what the master gives for that role (who used it, what it served, a result it states). Put it where it reads naturally, often as a closing clause (", so partners see only their own members", ", serving search under 200 ms").
+   - NEVER invent a gain: "accelerated", "improved", "scaled", "optimized", "reduced", "boosted" only when the master says so for that role. NEVER build bullets on the template "<Result> X by <doing> Y"; a recruiter reads several of those as generated. Vary the structure.
    - Show scale wherever the master gives it: data volume, number of feeds, users, partners, tenants, frequency, SLA.
    - Order each role's bullets strongest first; routine upkeep (on-call, runbooks, monitoring) goes last.
    - Open with what the candidate did themselves (designed, built, owned, led, standardized) where the master shows it; never "helped with", "worked on", "responsible for", "used". Never turn "helped" into "led".
@@ -1253,7 +1254,7 @@ def execute_danis_engine_pipeline(
         """The system's shared rule pass (resume_rules.apply_system_rules, also used
         by the recruiter review and HollaBuddy refines), then the bullet limits."""
         from ats_scoring import resume_prose_text
-        shaped, notes = rr.apply_system_rules(resume, base_resume, keywords=all_targets, jd_text=jd_text,
+        shaped, notes = rr.apply_system_rules(resume, base_resume, keywords=all_targets, jd_text=jd_text, role=role,
                                               confirmed_text=custom_bullets or "", tiers=tiers)
         if notes:
             log(5, "System Rules", " ".join(dict.fromkeys(notes)), status="success")
@@ -1304,9 +1305,10 @@ def execute_danis_engine_pipeline(
                       "impact", "tone", "hierarchy")]
         if any(f["category"] in ("impact", "tone") for f in fixable):
             era_or_kw.append(
-                "IMPACT RULES: each bullet leads with what changed because of the work (what it enabled, who used it, "
-                "what it replaced or prevented) and its scale, using ONLY results and figures the master resume gives "
-                "for that role. Open with the verb for what the candidate did themselves (designed, built, owned, led, "
+                "IMPACT RULES: each bullet says what the work was for or what it changed (who used it, what it served, "
+                "a result) and its scale, using ONLY results and figures the master resume gives for that role, often "
+                "as a closing clause. Never invent a gain verb (accelerated, improved, scaled, optimized) and never use "
+                "the '<Result> X by <doing> Y' template. Open with the verb for what the candidate did themselves (designed, built, owned, led, "
                 "standardized) only where the master shows they did it; never turn 'helped' into 'led'. Never invent "
                 "a number or a result.")
         if any("Low quantified impact" in f["issue"] for f in fixable):

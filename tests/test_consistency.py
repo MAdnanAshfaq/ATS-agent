@@ -60,7 +60,10 @@ class TestStableKeywordListPerJob(unittest.TestCase):
         self.assertEqual(first["score"], second["score"])
         self.assertEqual(first["matching_keywords"], second["matching_keywords"])
         self.assertEqual(first["missing_keywords"], second["missing_keywords"])
-        self.assertEqual(first["score"], 50)  # Python, SQL, Snowflake of 6
+        # Python, SQL, Snowflake of 10: Gemini's 6 plus Terraform, AWS, Docker and
+        # Kubernetes, which the JD names and the local safety net adds.
+        self.assertEqual(first["score"], 30)
+        self.assertIn("Kubernetes", first["missing_keywords"])
 
     def test_changed_resume_changes_score_against_the_same_list(self):
         llm_matcher._jd_cache_put(llm_matcher._jd_cache_keys(JD), {

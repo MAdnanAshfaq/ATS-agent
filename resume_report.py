@@ -304,6 +304,16 @@ def build_resume_report(
             f"Your master resume gives no measured results for {', '.join(ask_results)}. Tell HollaBuddy one real result "
             f"per key bullet (time saved, errors or cost cut, users or partners served, before -> after) and it will be "
             f"written in; nothing is made up without it.")
+    invented = rr.unsupported_results(resume, base, confirmed_text) if base else []
+    for ur in invented:
+        add("warning", "padding", "pipeline",
+            f"A bullet at {ur['company']} claims a result your master resume does not give ({', '.join(ur['words'])}); "
+            f"say what you did, and ask the candidate for the real result: '{ur['bullet'][:90]}'")
+    templ = rr.templated_openers(resume)
+    if templ:
+        add("warning", "redundancy", "pipeline",
+            f"{len(templ)} bullets use the same '<Result> by <doing>' template, which reads as generated. Vary the "
+            f"structure: " + " | ".join(t[:60] for t in templ[:3]))
     weak = rr.weak_tone_bullets(resume)
     for w in weak:
         add("warning", "tone", "pipeline",
@@ -481,6 +491,8 @@ def build_resume_report(
             "senior_ownership_share": tone_gap["share"] if tone_gap else None,
             "buried_strengths": len(flat),
             "keyword_dense_lines": len(dense),
+            "unsupported_results": len(invented),
+            "templated_openers": len(templ),
         },
         "findings": uniq,
         "counts": {

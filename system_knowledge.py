@@ -33,9 +33,10 @@ def _rules() -> str:
   (most recent / second / older roles), and only tools the candidate has shown.
 - Believability: no tool before its era, no copied run of 5+ words from the job posting, no supporting-role filler
   ("supported", "participated in"), one tense per role, the summary opens with the candidate's real title and years.
-- Impact, not duties: a bullet says what changed because of the work (what it enabled, who used it, what it
-  replaced or prevented) and its scale (volume, feeds, users, partners, frequency, SLA), using only results and
-  figures the master or the candidate gives; at least {int(rr.MIN_IMPACT_SHARE * 100)}% of a role's bullets show a result.
+- Impact, not duties: a bullet says what the work was for or changed (who used it, what it served, a result) and its
+  scale (volume, feeds, users, partners, frequency, SLA), using only results and figures the master or the candidate
+  gives; a gain ("accelerated", "improved", "reduced") the master never states is invented, and the
+  "<Result> X by <doing> Y" template is rewritten by the code; at least {int(rr.MIN_IMPACT_SHARE * 100)}% of a role's bullets show a result.
   When the master has no result for a line, ask the candidate for one; never make one up.
 - Hierarchy: each role opens with its strongest bullet (result, scale, the job's must-haves); routine upkeep
   (on-call, runbooks, monitoring) goes last. The code reorders bullets that way.

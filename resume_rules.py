@@ -851,6 +851,36 @@ def summary_claims_unheld_title(summary: str, role: str, master: dict) -> str:
     return ""
 
 
+def restore_summary_title(final: dict, role: str, master: dict) -> tuple[dict, list[str]]:
+    """A summary that opens as the target role ("Analytics Engineer with 8 years")
+    claims a title the candidate never held: open with their real title instead,
+    and keep the target as the bridge ("..., focused on analytics engineering")."""
+    summary = str(final.get("summary") or "")
+    real = summary_claims_unheld_title(summary, role, master) if master and role else ""
+    if not real:
+        return final, []
+    core = re.sub(r"^(senior|junior|lead|staff|principal|sr\.?|jr\.?)\s+", "", role.strip(), flags=re.I)
+    m = re.search(r"(?:(?:senior|junior|lead|staff|principal|sr\.?|jr\.?)\s+)?" + re.escape(core) + r"s?\b",
+                  summary[:120], re.I)
+    if not m:
+        return final, []
+    new = summary[:m.start()] + real + summary[m.end():]
+    if not re.search(re.escape(core), new, re.I):
+        field = core.lower()
+        for a, b in (("engineer", "engineering"), ("developer", "development"), ("manager", "management"),
+                     ("designer", "design"), ("scientist", "science"), ("analyst", "analysis")):
+            if field.endswith(a):
+                field = field[: -len(a)] + b
+                break
+        # The bridge goes at the end of the first sentence, where the title is.
+        first = re.search(r"[.!?](?:\s|$)", new)
+        cut = first.start() if first else len(new.rstrip(" ."))
+        new = new[:cut] + f", focused on {field}" + new[cut:]
+    out = dict(final, summary=new)
+    return out, [f"The summary opened as '{m.group(0)}', a title you have not held; it now opens with your real "
+                 f"title '{real}'."]
+
+
 def swapped_tools(master: dict, final: dict, keywords: Optional[list[str]] = None) -> list[dict]:
     """A rewrite that keeps a master bullet's story but swaps its real tool for a
     different one ("dbt models in SQL" -> "models in Python"). That changes a fact
@@ -1464,9 +1494,16 @@ def impact_gaps(final: dict, master: Optional[dict] = None) -> list[dict]:
         bl = [str(b) for b in (e.get("bullets") or [])]
         if not bl:
             continue
-        task = [b for b in bl if not has_outcome(b)]
-        no_scale = [b for b in bl if not has_scale(b)]
         mb = [str(b) for b in (m_roles[i].get("bullets") or [])] if i < len(m_roles) else []
+        src = "\n".join(mb)
+
+        def unbacked(b: str, src: str = src) -> str:
+            # A gain word the master never states ("Accelerated ...") is not a result.
+            if not master:
+                return b
+            return RESULT_CLAIM.sub(lambda m: m.group(0) if _supported(m.group(0), src) else "", b)
+        task = [b for b in bl if not has_outcome(unbacked(b))]
+        no_scale = [b for b in bl if not has_scale(b)]
         unused_outcomes = [b for b in mb if has_outcome(b) and bullet_grounding(b, bl) < 0.5]
         out.append({"company": e.get("company", ""), "bullets": len(bl), "task_only": task, "no_scale": no_scale,
                      "impact_share": round(1 - len(task) / len(bl), 2), "master_outcomes": unused_outcomes})
@@ -1571,6 +1608,101 @@ def strengthen_openers(final: dict, master: Optional[dict] = None) -> tuple[dict
     return out, notes
 
 
+# ── Results nobody gave, and the "<Result> by <doing>" template ──────────────
+# "Accelerated risk stratification by modeling gold marts" reads as impact to a
+# word-pattern check, but the gain is invented when the master never says it,
+# and five bullets built the same way read as a template to a recruiter.
+RESULT_CLAIM = re.compile(
+    r"\b(?:reduc\w+|cut(?:ting)?|sav(?:ed|ing)|lower(?:ed|ing)|increas\w+|improv\w+|boost\w+|accelerat\w+|"
+    r"speed\w*|sped|grew|scal(?:ed|ing)|optimi[sz]\w+|doubl\w+|tripl\w+|eliminat\w+|prevent\w+|minimi[sz]\w+|"
+    r"maximi[sz]\w+|streamlin\w+|enhanc\w+|faster|fewer|higher)\b", re.I)
+_TEMPLATE_OPENER = re.compile(r"^\s*([A-Za-z]+ed)\s+(.{2,70}?)\s+(?:by|through|via)\s+([a-z]+ing)\b\s*(.*)$", re.S)
+_GENERIC_OBJECT = re.compile(r"^(?:the\s+)?(?:performance|efficiency|speed|reliability|quality|scalability|"
+                             r"productivity|operations|processes|workflows?)$", re.I)
+TEMPLATE_REPEAT = 3   # this many "<Result> by <doing>" openers reads as a template
+
+
+def _word_root(word: str) -> str:
+    return re.sub(r"(?:ting|ing|ied|ed|es|e|s)$", "", word.lower())[:5] or word.lower()
+
+
+def _supported(word: str, source: str) -> bool:
+    return bool(re.search(r"\b" + re.escape(_word_root(word)), source or "", re.I))
+
+
+def _role_sources(final: dict, master: Optional[dict], confirmed_text: str = ""):
+    m_roles = [e for e in ((master or {}).get("experience") or []) if isinstance(e, dict)]
+    for i, e in enumerate(r for r in (final.get("experience") or []) if isinstance(r, dict)):
+        mb = "\n".join(str(b) for b in (m_roles[i].get("bullets") or [])) if i < len(m_roles) else ""
+        yield e, mb + "\n" + (confirmed_text or "")
+
+
+def unsupported_results(final: dict, master: Optional[dict], confirmed_text: str = "") -> list[dict]:
+    """Bullets claiming a gain (accelerated, improved, reduced...) that the
+    master role and the candidate's own notes never state."""
+    if not master:
+        return []
+    out = []
+    for e, source in _role_sources(final, master, confirmed_text):
+        for b in e.get("bullets") or []:
+            words = [m.group(0) for m in RESULT_CLAIM.finditer(str(b)) if not _supported(m.group(0), source)]
+            if words:
+                out.append({"company": e.get("company", ""), "bullet": str(b), "words": words})
+    return out
+
+
+def templated_openers(final: dict) -> list[str]:
+    hits = [str(b) for _, _, _, b in _bullet_parts(final) if _TEMPLATE_OPENER.match(str(b))]
+    return hits if len(hits) >= TEMPLATE_REPEAT else []
+
+
+def _base_verb(past: str) -> str:
+    w = past.lower()
+    if w.endswith("ied"):
+        return w[:-3] + "y"
+    if re.search(r"(?:ured|ated|abled|aled|ized|ised|ided|uded|ored|ved|ced|ged|sed|zed)$", w):
+        return w[:-1]
+    return w[:-2] if w.endswith("ed") else w
+
+
+def untemplate_outcomes(final: dict, master: Optional[dict], confirmed_text: str = "") -> tuple[dict, list[str]]:
+    """Rewrite "<Result> <object> by <doing> <rest>" as "<Did> <rest>, <purpose>"
+    when the result is not in the master (an invented gain) or the resume leans
+    on the template. Gain verbs keep only the object ("..., for risk
+    stratification"); purpose verbs keep their meaning ("..., to protect partner data")."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    templated = len(templated_openers(out)) >= TEMPLATE_REPEAT
+    notes = []
+    for e, source in _role_sources(out, master, confirmed_text):
+        fixed = []
+        for b in e.get("bullets") or []:
+            b = str(b)
+            m = _TEMPLATE_OPENER.match(b)
+            if not m:
+                fixed.append(b)
+                continue
+            verb, obj, gerund, rest = m.groups()
+            # "Prevented stale data" states a purpose ("to prevent stale data"), not a measured gain.
+            gain = bool(RESULT_CLAIM.fullmatch(verb)) and not re.match(r"(?:prevent|eliminat)", verb, re.I)
+            if (gain and _supported(verb, source)) or (not gain and not templated):
+                fixed.append(b)
+                continue
+            body = (_gerund_to_past(gerund).capitalize() + (" " + rest.strip() if rest.strip() else "")).rstrip(" .;")
+            obj = obj.strip().rstrip(",")
+            if _GENERIC_OBJECT.match(obj):
+                purpose = ""
+            elif gain:
+                purpose = f", for {obj}"
+            else:
+                purpose = f", to {_base_verb(verb)} {obj}"
+            new = body + purpose + "."
+            notes.append(f"Said what you did instead of a result your master resume does not give: '{b[:60]}' -> '{new[:60]}'.")
+            fixed.append(new)
+        e["bullets"] = fixed
+    return out, notes
+
+
 # ── One rule pass for every path that changes a resume ───────────────────────
 def restore_fixed_facts(final: dict, master: dict) -> tuple[dict, list[str]]:
     """Company, title, dates and location of each role always come from the
@@ -1599,7 +1731,8 @@ def restore_fixed_facts(final: dict, master: dict) -> tuple[dict, list[str]]:
 
 
 def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[str]] = None, jd_text: str = "",
-                       confirmed_text: str = "", tiers: Optional[dict] = None) -> tuple[dict, list[str]]:
+                       confirmed_text: str = "", tiers: Optional[dict] = None,
+                       role: str = "") -> tuple[dict, list[str]]:
     """The deterministic fixes every resume gets, whichever path produced it (the
     pipeline, the recruiter review, a HollaBuddy refine): clean edit debris, keep
     unshown tools out of lines, replace placeholders with real master bullets,
@@ -1620,6 +1753,8 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
     if master:
         out, n = restore_fixed_facts(out, master)
         notes += n
+        out, n = restore_summary_title(out, role, master)
+        notes += n
         out, n = strip_unconfirmed_tools(out, master, unshown)
         notes += list(dict.fromkeys(n))
         out, n = repair_placeholders(out, master)
@@ -1629,6 +1764,9 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
         notes.append(f"Dropped {len(dropped)} bullet(s) that repeated another bullet of the same role.")
     out, n = strengthen_openers(out, master)
     notes += n
+    if master:
+        out, n = untemplate_outcomes(out, master, confirmed_text)
+        notes += n
     out, n = order_bullets_by_strength(out, list(tiers.get("must_have") or []))
     notes += n
     from ats_scoring import resume_prose_text

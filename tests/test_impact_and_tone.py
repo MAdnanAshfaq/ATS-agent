@@ -104,6 +104,31 @@ class TestFixes(unittest.TestCase):
                                 MASTER, "", ["SQL", "dbt"], role="Senior Analytics Engineer")
         self.assertTrue(any("title" in w for w in why))
 
+    def test_invented_gain_and_template_are_rewritten(self):
+        r = resume(["Accelerated claims reporting by building dbt models in SQL for claims feeds.",
+                    "Protected member data by applying row-level security in SQL for 30 feeds.",
+                    "Prevented stale data by running freshness checks on nightly loads.",
+                    "Designed the Python ingestion framework that cut nightly load time from 4 hours to 50 minutes for 30 feeds."])
+        self.assertEqual(len(rr.templated_openers(r)), 3)
+        self.assertEqual([u["words"] for u in rr.unsupported_results(r, MASTER)][0], ["Accelerated"])
+        out, notes = rr.untemplate_outcomes(r, MASTER)
+        bl = out["experience"][0]["bullets"]
+        self.assertEqual(bl[0], "Built dbt models in SQL for claims feeds, for claims reporting.")
+        self.assertEqual(bl[1], "Applied row-level security in SQL for 30 feeds, to protect member data.")
+        self.assertEqual(bl[2], "Ran freshness checks on nightly loads, to prevent stale data.")
+        self.assertTrue(bl[3].startswith("Designed"))          # a real, master-backed result is untouched
+        # The invented gain no longer counts as impact in the report.
+        g = rr.impact_gaps(r, MASTER)[0]
+        self.assertIn(r["experience"][0]["bullets"][0], g["task_only"])
+
+    def test_summary_claiming_target_title_is_restored(self):
+        r = {"summary": "Analytics Engineer with 5 years building data pipelines. Built dbt models."}
+        out, notes = rr.restore_summary_title(r, "Analytics Engineer", MASTER)
+        self.assertEqual(out["summary"], "Senior Data Engineer with 5 years building data pipelines, "
+                                         "focused on analytics engineering. Built dbt models.")
+        ok = {"summary": "Senior Data Engineer with 5 years building pipelines, focused on analytics engineering."}
+        self.assertEqual(rr.restore_summary_title(ok, "Analytics Engineer", MASTER), (ok, []))
+
     def test_hyphenated_tool_is_not_a_repeat(self):
         self.assertEqual(rr._count_term("dbt", "Built dbt models with dbt-expectations tests."), 1)
         self.assertEqual(rr._count_term("SQL", "Built marts in Spark SQL and T-SQL."), 1)

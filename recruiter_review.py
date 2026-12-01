@@ -221,9 +221,7 @@ def locate(resume: dict, line: str) -> Optional[tuple]:
     return best if best_score >= 0.75 else None
 
 
-_RESULT_CLAIM = re.compile(r"\b(?:reduc\w+|cut(?:ting)?|sav(?:ed|ing)|lower\w+|increas\w+|improv\w+|boost\w+|"
-                           r"accelerat\w+|speed\w*|sped|grew|doubl\w+|tripl\w+|eliminat\w+|prevent\w+|minimi[sz]\w+|"
-                           r"maximi[sz]\w+|streamlin\w+|faster|fewer|higher|lower)\b", re.I)
+_RESULT_CLAIM = rr.RESULT_CLAIM
 _LEAD_CLAIM = re.compile(r"^\s*(?:led|lead|owned|own|architected|drove|spearheaded|directed|headed|managed|"
                          r"championed|founded)\b", re.I)
 
@@ -469,11 +467,11 @@ def review_and_fix(resume: dict, master: dict, *, jd_text: str, role: str, compa
                                    confirmed_text=confirmed_text)
 
     def shape_fn(r: dict) -> dict:
-        return rr.apply_system_rules(r, master, keywords=keywords, jd_text=jd_text,
+        return rr.apply_system_rules(r, master, keywords=keywords, jd_text=jd_text, role=role,
                                      confirmed_text=confirmed_text, tiers=tiers)[0]
 
     report_before = report_fn(resume)
-    polished, notes = rr.apply_system_rules(resume, master, keywords=keywords, jd_text=jd_text,
+    polished, notes = rr.apply_system_rules(resume, master, keywords=keywords, jd_text=jd_text, role=role,
                                             confirmed_text=confirmed_text, tiers=tiers)
     fixed, summary = run(polished, master, jd_text=jd_text, role=role, company=company, keywords=keywords,
                          must_have=tiers["must_have"], report_fn=report_fn, shape_fn=shape_fn, llm=llm,

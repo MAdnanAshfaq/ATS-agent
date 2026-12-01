@@ -695,6 +695,27 @@ Return ONLY a valid JSON object matching this schema:
         final_matching = [k for k in final_matching if _in_text(k, jd_text)]
         final_missing = [k for k in final_missing if _in_text(k, jd_text)]
 
+        # Safety net under Gemini, which sometimes drops tools the JD names: the local
+        # pattern extractor's finds are added when the JD spells them as a product
+        # name (capitalised, or a known lowercase tool such as dbt), not a plain word.
+        try:
+            from keyword_matcher import extract_keywords_from_text
+            from ats_scoring import jd_spelling
+            import resume_rules as _rr
+            have = {k.lower() for k in final_matching + final_missing}
+            for kw in sorted(extract_keywords_from_text(jd_text)):
+                spelled = jd_spelling(kw, jd_text).strip()
+                low = spelled.lower()
+                if (not spelled or low in have or low in GENERIC_FILLER_WORDS or len(low) < 2
+                        or not _in_text(spelled, jd_text)
+                        or (spelled == low and low not in _rr._LOWERCASE_TOOLS)
+                        or any(low != h and _in_text(low, h) for h in have)):   # part of a longer term already listed
+                    continue
+                have.add(low)
+                (final_matching if is_keyword_in_resume(spelled, resume_full, resume_skills) else final_missing).append(spelled)
+        except Exception as _le:
+            print(f"[LLM Matcher] local keyword safety net note: {_le}")
+
         tot = len(final_matching) + len(final_missing)
 
         job_title_jd = (parsed.get("job_title_jd") or "").strip()
