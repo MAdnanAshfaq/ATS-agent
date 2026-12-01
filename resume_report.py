@@ -180,12 +180,12 @@ def build_resume_report(
 
     # ── Coverage ──────────────────────────────────────────────────────────────
     if docx_path:
-        cov = score_docx(docx_path, keywords)
+        cov = score_docx(docx_path, keywords, jd_text)
         for pf in cov.get("parse_findings") or []:
             add("blocker" if pf.get("severity") == "critical" else "warning", "parse_safety", "master", pf.get("issue", ""))
         source = "delivered_docx"
     else:
-        cov = score_text(resume_json_text(resume), keywords)
+        cov = score_text(resume_json_text(resume), keywords, jd_text)
         source = "resume_json"
     missing = list(cov.get("missing") or [])
     must_missing_file = [k for k in must if k in missing]
@@ -351,7 +351,9 @@ def build_resume_report(
             f"Two bullets {'at ' + d['company'] if d['same_role'] else 'in different roles'} say nearly the same thing; "
             f"merge them or make the second about different work: '{d['first'][:70]}' / '{d['bullet'][:70]}'")
     # ── Padding: claims with nothing behind them ──────────────────────────────
-    bare = rr.unevidenced_skills(base, resume, exempt=skills_only) if base else []
+    # The one tool listed per job requirement (see apply_system_rules) is deliberate, not padding.
+    picks = [r["by"][0] for r in (cov.get("requirements") or []) if r["met"] and len(r["by"]) == 1]
+    bare = rr.unevidenced_skills(base, resume, exempt=list(skills_only) + picks) if base else []
     if len(bare) > rr.MAX_UNEVIDENCED_SKILLS:
         add("warning", "padding", "pipeline",
             f"{len(bare)} skills appear nowhere in your experience or master resume (limit {rr.MAX_UNEVIDENCED_SKILLS}); "

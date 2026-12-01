@@ -452,7 +452,10 @@ def cap_skills(skills: list[str], keywords: list[str], prose: str, limit: int = 
     the least relevant master skills are dropped from the end first."""
     if len(skills) <= limit:
         return skills
-    keep = [s for s in skills if any(skill_keys(s) & skill_keys(k) for k in keywords) or keyword_present(s, prose)]
+    # A skill that carries a job keyword ("HR data governance" for "data governance",
+    # "CI/CD" for "CI") is what the ATS scan finds, so it always stays.
+    keep = [s for s in skills if any(skill_keys(s) & skill_keys(k) or keyword_present(k, s) for k in keywords)
+            or keyword_present(s, prose)]
     rest = [s for s in skills if s not in keep]
     room = max(0, limit - len(keep))
     kept_rest = set(rest[:room])
@@ -1635,10 +1638,27 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
         if not any(skill_keys(t) & skill_keys(str(s)) for s in skills):
             skills.append(t)
     out["skills"] = dedupe_skills(skills, jd_text)
+    # Every requirement of the job still unmet gets ONE of its tools in Skills
+    # (one per list of choices), so the ATS scan credits it with the least padding.
+    added = []
+    if keywords and jd_text:
+        from ats_scoring import score_text
+        cov = score_text(resume_json_text(out), keywords, jd_text)
+        for req in cov.get("requirements") or []:
+            if req["met"]:
+                continue
+            pick = next((k for k in req["terms"] if k not in unheld and is_tool_keyword(k)
+                         and not is_credential_keyword(k)), None)
+            if pick:
+                out["skills"].append(pick)
+                added.append(pick)
+        if added:
+            notes.append(f"Listed in Skills so the ATS scan credits the job's requirement (one per list of choices): "
+                         f"{', '.join(added)}.")
     if master:
         out["skills"], padded = cap_unevidenced_skills(
             out, master, list(tiers.get("must_have") or []) + list(tiers.get("nice_to_have") or []) + keywords,
-            exempt=skills_only)
+            exempt=list(skills_only) + added)
         if padded:
             notes.append(f"Left {len(padded)} unbacked skill(s) out of Skills: {', '.join(padded)}.")
     out["skills"] = cap_skills(out["skills"], keywords, resume_prose_text(out))

@@ -4081,6 +4081,18 @@ function renderSimplifyCard(data) {
       alertPill.style.color = "#065f46";
       alertText.innerText = "Great alignment! Ready for submission or light tailoring.";
     }
+    // The score above is your MASTER resume. Say what it measures and where tailoring takes it.
+    if (data.projected_score !== undefined && data.projected_score !== null) {
+      const met = (data.requirements_met != null && data.requirements_total)
+        ? `${data.requirements_met}/${data.requirements_total} keyword requirements met by your master resume. ` : "";
+      const alts = (data.alternatives_covered || []).length
+        ? ` Choices already covered (one of a list is enough): ${data.alternatives_covered.join(", ")}.` : "";
+      alertText.innerText = `${met}After tailoring: ${data.projected_score}% projected, measured the same way on the delivered file ` +
+        `(job tools you have not used go in Skills; skills you have are written into your experience).${alts}`;
+      if (data.projected_score >= 75) {
+        alertPill.style.background = "#d1fae5"; alertPill.style.borderColor = "#a7f3d0"; alertPill.style.color = "#065f46";
+      }
+    }
   }
 
   // 2. Overview Row

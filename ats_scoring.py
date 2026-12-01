@@ -126,13 +126,70 @@ def dedupe_keywords(keywords: Iterable[Any]) -> List[str]:
     return out
 
 
-def score_text(text: str, keywords: Iterable[Any]) -> Dict[str, Any]:
-    """Literal keyword coverage of `text`: score = matched / total * 100."""
+REQUIRED_WEIGHT = 1.0
+PREFERRED_WEIGHT = 0.5
+
+
+def score_text(text: str, keywords: Iterable[Any], jd_text: str = "") -> Dict[str, Any]:
+    """Keyword coverage of `text`.
+
+    Without jd_text: literal coverage, matched / total * 100.
+
+    With jd_text, the way resume match tools score (Jobscan, Simplify): each
+    REQUIREMENT counts once, not each word. A list of choices in the posting
+    ("a BI tool (Metabase, Hex, Looker or Tableau)") is one requirement, met by
+    any one of them. Required terms weigh 1.0, preferred / nice-to-have / company-context
+    terms 0.5. A standard alias ("Apache Airflow" for "Airflow") earns credit;
+    such terms are listed in "alias_only" so the resume can use the posting's spelling."""
     kws = dedupe_keywords(keywords)
-    matched = [k for k in kws if keyword_present(k, text)]
-    missing = [k for k in kws if k not in matched]
-    score = round(100 * len(matched) / len(kws)) if kws else None
-    return {"score": score, "matched": matched, "missing": missing, "total": len(kws)}
+    if not kws:
+        return {"score": None, "matched": [], "missing": [], "total": 0}
+    if not (jd_text or "").strip():
+        matched = [k for k in kws if keyword_present(k, text)]
+        missing = [k for k in kws if k not in matched]
+        return {"score": round(100 * len(matched) / len(kws)), "matched": matched, "missing": missing, "total": len(kws)}
+
+    import resume_rules as rr
+    tiers = rr._split_required(kws, jd_text, master_text=text)
+    must = set(tiers["must_have"])
+    units: List[List[str]] = []
+    used: set = set()
+    for group in rr.keyword_alternative_groups(kws, jd_text):
+        g = [k for k in group if k not in used]
+        if g:
+            units.append(g)
+            used.update(g)
+    units += [[k] for k in kws if k not in used]
+
+    literal = {k for k in kws if keyword_present(k, text)}
+    alias = {k for k in kws if k not in literal and keyword_present(k, text, allow_aliases=True)}
+    earned = possible = 0.0
+    matched, missing, covered, requirements = [], [], [], []
+    for unit in units:
+        weight = REQUIRED_WEIGHT if any(k in must for k in unit) else PREFERRED_WEIGHT
+        hits = [k for k in unit if k in literal or k in alias]
+        possible += weight
+        if hits:
+            earned += weight
+            matched += hits
+            covered += [k for k in unit if k not in hits]
+        else:
+            missing += unit
+        requirements.append({"terms": unit, "required": weight == REQUIRED_WEIGHT, "met": bool(hits), "by": hits})
+    return {
+        "score": round(100 * earned / possible) if possible else None,
+        "matched": matched,
+        "missing": missing,
+        "total": len(kws),
+        "method": "weighted_requirements",
+        "requirements_met": sum(1 for r in requirements if r["met"]),
+        "requirements_total": len(requirements),
+        "required_missing": [r["terms"] for r in requirements if r["required"] and not r["met"]],
+        "alternatives_covered": covered,
+        "alias_only": [k for k in matched if k in alias],
+        "requirements": requirements,
+    }
+
 
 
 def resume_json_text(resume: Dict[str, Any]) -> str:
@@ -271,10 +328,10 @@ def docx_parse_findings(docx_path: str) -> List[Dict[str, str]]:
     return findings
 
 
-def score_docx(docx_path: str, keywords: Iterable[Any]) -> Dict[str, Any]:
+def score_docx(docx_path: str, keywords: Iterable[Any], jd_text: str = "") -> Dict[str, Any]:
     """Score the delivered file and attach its parse findings."""
     text = extract_docx_text(docx_path)
-    result = score_text(text, keywords)
+    result = score_text(text, keywords, jd_text)
     result["source"] = "delivered_docx"
     result["parse_findings"] = docx_parse_findings(docx_path)
     return result

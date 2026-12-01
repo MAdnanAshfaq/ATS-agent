@@ -4583,7 +4583,11 @@ def analyze_job():
             "total_keywords": len(matching_keywords) + len(missing_keywords),
             "summary_feedback": matrix_data.get("summary_feedback", "Your current summary does not effectively showcase your qualifications and alignment with this job."),
             "summary_match": matrix_data.get("summary_match", False),
-            "source": source
+            "source": source,
+            # How the score was measured and where tailoring takes it (same scorer as the pipeline's before/after).
+            **{k: matrix_data.get(k) for k in ("score_method", "requirements_met", "requirements_total", "required_missing",
+                                               "alternatives_covered", "alias_only", "projected_score", "ai_score")
+               if matrix_data.get(k) is not None and source == "llm_matcher"},
         }
 
         # Attach Multi-ATS detection
@@ -6446,7 +6450,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
             if missing_keywords:
                 send_log(3, "Keyword Fallback", f"Extracted {len(missing_keywords)} missing keywords from job description text.", status="success")
 
-        # ── Measured baseline: literal keyword coverage of the master resume ──
+        # ── Measured baseline: weighted keyword-requirement coverage of the master resume ──
         from ats_scoring import (score_text, score_docx, resume_json_text, dedupe_keywords,
                                  keywords_added_beyond, extract_docx_text)
         target_keywords = dedupe_keywords(list(matching_keywords or []) + list(missing_keywords or []))
@@ -6454,16 +6458,16 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
         before_src = "master resume"
         try:
             if _user_master_docx.exists():
-                before_eval = score_text(extract_docx_text(str(_user_master_docx)), target_keywords)
+                before_eval = score_text(extract_docx_text(str(_user_master_docx)), target_keywords, jd_text or "")
                 before_src = "master DOCX"
             else:
-                before_eval = score_text(resume_json_text(base_resume), target_keywords)
+                before_eval = score_text(resume_json_text(base_resume), target_keywords, jd_text or "")
         except Exception as _be:
             print(f"[Pipeline] Baseline scoring note: {_be}")
-            before_eval = score_text(resume_json_text(base_resume), target_keywords)
+            before_eval = score_text(resume_json_text(base_resume), target_keywords, jd_text or "")
         if target_keywords:
             send_log(3, "ATS Baseline",
-                     f"Your {before_src} contains {len(before_eval['matched'])}/{before_eval['total']} job keywords ({before_eval['score']}%).",
+                     f"Your {before_src} meets {before_eval.get('requirements_met', len(before_eval['matched']))}/{before_eval.get('requirements_total', before_eval['total'])} of the job's keyword requirements ({before_eval['score']}%; a list of choices counts once, required terms weigh more).",
                      data={"score": before_eval["score"], "matched": before_eval["matched"], "missing": before_eval["missing"]},
                      status="success")
         else:
@@ -6720,16 +6724,16 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
             except Exception as doc_err:
                 print(f"[Pipeline] Doc build error: {doc_err}")
 
-            # After score = the same literal keyword measure, applied to the file the
+            # After score = the same weighted keyword measure, applied to the file the
             # user will upload. No model grades its own work and nothing is estimated.
             after_eval = None
             if doc_path and str(doc_path).lower().endswith(".docx"):
                 try:
-                    after_eval = score_docx(doc_path, target_keywords)
+                    after_eval = score_docx(doc_path, target_keywords, jd_text or "")
                 except Exception as _ae:
                     print(f"[Pipeline] Delivered-file scoring note: {_ae}")
             if after_eval is None:
-                after_eval = score_text(resume_json_text(cleaned_resume), target_keywords)
+                after_eval = score_text(resume_json_text(cleaned_resume), target_keywords, jd_text or "")
                 after_eval["source"] = "tailored_resume_json"
                 after_eval["parse_findings"] = []
             score_before_display = before_eval["score"]

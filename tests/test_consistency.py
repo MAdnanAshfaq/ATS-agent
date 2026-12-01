@@ -64,7 +64,8 @@ class TestStableKeywordListPerJob(unittest.TestCase):
 
     def test_changed_resume_changes_score_against_the_same_list(self):
         llm_matcher._jd_cache_put(llm_matcher._jd_cache_keys(JD), {
-            "keywords": ["Python", "SQL", "Apache Airflow", "dbt"], "source": "gemini"})
+            "keywords": ["Python", "SQL", "Apache Airflow", "dbt"], "source": "gemini",
+            "v": llm_matcher.KEYWORD_LIST_VERSION})
         before = llm_matcher.analyze_jd_and_resume_with_gemini(JD, RESUME)
         better = dict(RESUME, skills=RESUME["skills"] + ["Apache Airflow", "dbt"])
         after = llm_matcher.analyze_jd_and_resume_with_gemini(JD, better)

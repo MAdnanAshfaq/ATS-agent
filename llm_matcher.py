@@ -121,6 +121,57 @@ def _deterministic_score(matching: list, missing: list) -> dict:
     return {"score": score, "score_scale_10": s10, "score_rating": rating, "total_keywords": tot}
 
 
+_HEADING_VERBS = set("""model partner build own keep work ship use improve create define lead drive deliver design develop
+manage maintain run make help support ensure collaborate communicate apply write analyze analyse grow scale join bring
+learn own deploy operate review test document implement establish provide serve plan mentor hire be have do""".split())
+
+
+def _is_competency(term: str, jd_text: str) -> bool:
+    """A searchable skill phrase from the JD, not a heading or a sentence."""
+    t = (term or "").strip().strip(".:;,")
+    words = t.split()
+    if not 1 <= len(words) <= 4 or "," in t or words[0].lower() in _HEADING_VERBS:
+        return False
+    lines = {re.sub(r"[^a-z0-9 ]+", "", l.lower()).strip() for l in (jd_text or "").splitlines()}
+    return re.sub(r"[^a-z0-9 ]+", "", t.lower()).strip() not in lines
+
+
+def _keyword_result(keywords: list, jd_text: str, base_resume: dict) -> dict:
+    """Score the master resume the way resume match tools do (requirements, not
+    words; choices count once; required > preferred; aliases credited), plus the
+    score the tailored resume will reach: the pipeline adds every job keyword the
+    candidate can honestly list (tools they lack go in Skills, concepts are woven
+    into real work); only credentials they do not hold stay out."""
+    from ats_scoring import resume_json_text, score_text
+    import resume_rules as rr
+    text = resume_json_text({k: v for k, v in (base_resume or {}).items() if not str(k).startswith("_")})
+    kws = list(dict.fromkeys(str(k).strip() for k in keywords if str(k).strip()))
+    cov = score_text(text, kws, jd_text)
+    out = _deterministic_score([], [])
+    if cov["score"] is None:
+        out.update({"matching_keywords": [], "missing_keywords": [], "total_keywords": 0})
+        return out
+    out.update(_deterministic_score(cov["matched"], cov["missing"]))
+    score = cov["score"]
+    out["score"], out["score_scale_10"] = score, round(score / 10.0, 1)
+    out["score_rating"] = _deterministic_score(["x"] * score, ["y"] * (100 - score))["score_rating"]
+    addable = [k for k in cov["missing"] if not (rr.is_credential_keyword(k) and not rr.is_tool_keyword(k))]
+    projected = score_text(text + "\n" + "\n".join(addable), kws, jd_text)["score"]
+    out.update({
+        "matching_keywords": cov["matched"],
+        "missing_keywords": cov["missing"],
+        "total_keywords": len(kws),
+        "score_method": "weighted_requirements",
+        "requirements_met": cov.get("requirements_met"),
+        "requirements_total": cov.get("requirements_total"),
+        "required_missing": cov.get("required_missing") or [],
+        "alternatives_covered": cov.get("alternatives_covered") or [],
+        "alias_only": cov.get("alias_only") or [],
+        "projected_score": projected,
+    })
+    return out
+
+
 def extract_keyword_contexts_from_jd(keywords: list, jd_text: str) -> dict:
     """
     Deterministically scan the Job Description and extract the exact sentence
@@ -217,7 +268,8 @@ def _local_matcher_fallback(jd_text: str, base_resume: dict) -> dict:
         "summary_match": False,
         "score_source": "keyword_coverage",
     }
-    res.update(_deterministic_score(final_matching, final_missing))
+    res.update(_keyword_result(final_matching + final_missing, jd_text, base_resume))
+    res["missing_keyword_contexts"] = extract_keyword_contexts_from_jd(res["missing_keywords"], jd_text)
     return res
 
 
@@ -225,6 +277,7 @@ def _local_matcher_fallback(jd_text: str, base_resume: dict) -> dict:
 # Gemini picks a slightly different keyword set each time it reads the same JD,
 # which made the "before" score move between checks. The list is extracted once
 # per job, stored, and every later check scores against that same list.
+KEYWORD_LIST_VERSION = 2   # 2: keyword lists include the role's competencies, not only tools
 _JD_CACHE_MEM: dict = {}
 _RESULT_CACHE_MEM: dict = {}
 _JD_CACHE_FILE = os.environ.get("ATS_JD_CACHE_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "jd_keyword_cache.json")
@@ -288,14 +341,18 @@ def _jd_cache_get(keys: list):
     return None
 
 
-def _jd_cache_put(keys: list, payload: dict) -> None:
+def _jd_cache_put(keys: list, payload: dict, replace: bool = False) -> None:
+    """Store a job's keyword list. replace=True overwrites an older-version list."""
     for k in keys:
-        _JD_CACHE_MEM.setdefault(k, payload)
+        if replace:
+            _JD_CACHE_MEM[k] = payload
+        else:
+            _JD_CACHE_MEM.setdefault(k, payload)
     try:
         import db as _db
         if _jd_cache_uses_db():
             for k in keys:
-                _db.db_put_jd_cache(k, payload)
+                _db.db_put_jd_cache(k, payload, replace=replace)
             return
     except Exception:
         pass
@@ -305,7 +362,10 @@ def _jd_cache_put(keys: list, payload: dict) -> None:
             with open(_JD_CACHE_FILE, "r", encoding="utf-8") as f:
                 disk = json.load(f)
         for k in keys:
-            disk.setdefault(k, payload)
+            if replace:
+                disk[k] = payload
+            else:
+                disk.setdefault(k, payload)
         os.makedirs(os.path.dirname(_JD_CACHE_FILE), exist_ok=True)
         with open(_JD_CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(disk, f, ensure_ascii=False)
@@ -321,11 +381,8 @@ def _resume_fingerprint(base_resume: dict) -> str:
 
 def _result_from_keywords(payload: dict, jd_text: str, base_resume: dict, soft: dict | None = None) -> dict:
     """Deterministic analysis from a stored keyword list: same JD + same resume = same result."""
-    resume_full = _flatten_resume_text(base_resume)
-    resume_skills = [str(s) for s in base_resume.get("skills", [])]
-    matching, missing = [], []
-    for kw in payload.get("keywords") or []:
-        (matching if is_keyword_in_resume(kw, resume_full, resume_skills) else missing).append(kw)
+    scored = _keyword_result(payload.get("keywords") or [], jd_text, base_resume)
+    matching, missing = scored["matching_keywords"], scored["missing_keywords"]
     exps = base_resume.get("experience") or []
     cand_title = (exps[0].get("title") or exps[0].get("role") or "") if exps and isinstance(exps[0], dict) else ""
     cand_years = _estimate_years_experience(base_resume)
@@ -359,7 +416,7 @@ def _result_from_keywords(payload: dict, jd_text: str, base_resume: dict, soft: 
         "summary_feedback": soft.get("summary_feedback") or "",
         "summary_match": bool(soft.get("summary_match", False)),
     }
-    res.update(_deterministic_score(matching, missing))
+    res.update(scored)
     return res
 
 
@@ -373,6 +430,8 @@ def analyze_jd_and_resume_with_gemini(jd_text: str, base_resume: dict, job_url: 
     keys = _jd_cache_keys(jd_text, job_url)
     res_key = (keys[-1] if keys else "") + ":" + _resume_fingerprint(base_resume)
     cached = _jd_cache_get(keys) if keys else None
+    if cached and cached.get("v") != KEYWORD_LIST_VERSION:
+        cached = None   # extracted before competencies were included: re-extract once
     if cached and cached.get("keywords"):
         print(f"[LLM Matcher] Reusing stored keyword list for this job ({len(cached['keywords'])} keywords), no Gemini call")
         return _result_from_keywords(cached, jd_text, base_resume, _RESULT_CACHE_MEM.get(res_key))
@@ -389,8 +448,9 @@ def analyze_jd_and_resume_with_gemini(jd_text: str, base_resume: dict, job_url: 
             "industries": res.get("industries") or [],
             "contexts": res.get("missing_keyword_contexts") or {},
             "source": "gemini",
+            "v": KEYWORD_LIST_VERSION,
         }
-        _jd_cache_put(keys, payload)
+        _jd_cache_put(keys, payload, replace=True)
         soft = {k: res.get(k) for k in ("job_title_resume", "job_title_match", "exp_years_resume", "exp_years_match",
                                         "industries_match", "summary_feedback", "summary_match", "ai_score")}
         _RESULT_CACHE_MEM[res_key] = soft
@@ -439,15 +499,31 @@ def _analyze_uncached(jd_text: str, base_resume: dict) -> dict:
 Analyze the following Job Description against the Candidate's Master Resume.
 
 YOUR TASK:
-1. Extract 12-30 ATS KEYWORDS from the Job Description: hard technical skills, programming languages, databases, cloud services, frameworks, tools, methodologies, certifications, and domain terms that a recruiter would type into an ATS search for this role.
+1. Extract 15-30 ATS KEYWORDS from the Job Description, the way resume match tools (Jobscan, Simplify) list hard skills: BOTH
+   a) tools: programming languages, databases, cloud services, frameworks, platforms, certifications; AND
+   b) the role's core competencies and methodologies, named as the JD names them (e.g. "data modeling", "data governance",
+      "CI/CD", "code review", "testing", "documentation", "ETL", "window functions", "stakeholder management",
+      "patient care", "financial reporting"). These are what the job actually asks the person to DO; include every one
+      the Requirements / Responsibilities sections state.
+   Skip company context that is not asked of the candidate (e.g. "we pull data from HubSpot" in the company intro),
+   soft personality traits ("curiosity") and generic words ("experience", "tools").
 2. ONLY extract terms that literally appear in the Job Description text. Copy each keyword EXACTLY as the JD spells it (same casing, punctuation and plural form, e.g. "Node.js", "CI/CD", "PostgreSQL", "REST APIs"), because exact-match ATS platforms only credit the JD's spelling.
 3. Do NOT add tools or skills the JD does not mention, even if they are common for the role. If the JD is short, return fewer keywords rather than guessing.
-4. Prefer specific terms over generic ones ("Apache Airflow" over "orchestration"; "AWS Lambda" over "cloud"). When the JD gives both an acronym and its long form, extract the form used most often.
-5. Categorize all extracted skills into:
+4. Prefer specific terms over vague ones ("Apache Airflow" over "orchestration"; "AWS Lambda" over "cloud"), but keep a
+   competency the JD states as a requirement even if it is a common phrase ("data modeling"). When the JD gives both an
+   acronym and its long form, extract the form used most often. When the JD offers a list of choices ("a BI tool
+   (Metabase, Looker or Tableau)"), extract each choice as written; the scorer counts the list as one requirement.
+5. Put the TOOLS (1a) in matching_keywords / missing_keywords below, and list the COMPETENCIES (1b) separately in
+   "competencies": 6-15 of them. Each is a NOUN PHRASE of 1-4 words that appears word for word inside a requirement or
+   responsibility sentence, the term a recruiter would type into an ATS search (e.g. from "fluent in CTEs and window
+   functions" take "window functions"; from "a working grasp of data governance and observability" take
+   "data governance" and "observability"). NEVER a section heading ("Model the business", "Ship like an engineer"),
+   never a phrase starting with a verb, never a whole sentence. Never leave it empty when the JD has requirements.
+6. Categorize all extracted skills into:
    - "matching_keywords": present in the candidate's resume
    - "missing_keywords": missing from the candidate's resume
    - "missing_keyword_contexts": An object mapping EACH missing keyword to the EXACT sentence, requirement bullet, or phrase in the Job Description where that term or concept was specified (e.g. {{"forecasting": "Build scalable time-series feature pipelines and ML models for predictive demand forecasting across 500k daily transactions."}}). This provides critical technical domain context so the AI knows precisely how the technology is applied.
-6. Extract the following comparison data:
+7. Extract the following comparison data:
    - "job_title_jd": Target job title from the JD (e.g. "Software Engineer", "Data Engineer", "Frontend Developer", etc. NEVER return 'Not Specified' or 'None').
    - "job_title_resume": Candidate's current/recent job title from resume (e.g. "Data Engineer II")
    - "job_title_match": true if titles are semantically aligned/equivalent, else false
@@ -489,6 +565,7 @@ Return ONLY a valid JSON object matching this schema:
   "industries_match": false,
   "matching_keywords": ["Python", "SQL", "Git"],
   "missing_keywords": ["REST APIs", "Docker", "CI/CD", "AWS", "System Design"],
+  "competencies": ["code review", "unit testing", "system design", "technical documentation", "on-call"],
   "missing_keyword_contexts": {{
     "REST APIs": "Design and consume internal REST APIs for microservice communication.",
     "Docker": "Containerize backend microservices using Docker for deployment.",
@@ -560,7 +637,9 @@ Return ONLY a valid JSON object matching this schema:
 
         # Extract structured matrix data with safe fallbacks
         raw_matching = parsed.get("matching_keywords", [])
-        raw_missing  = parsed.get("missing_keywords", [])
+        raw_missing  = list(parsed.get("missing_keywords", []) or [])
+        # Competencies are re-checked against the resume below like every keyword.
+        raw_missing += [c for c in (parsed.get("competencies") or []) if isinstance(c, str) and _is_competency(c, jd_text)]
 
         resume_full = _flatten_resume_text(base_resume)
         resume_skills = [str(s) for s in base_resume.get("skills", [])]
@@ -636,8 +715,9 @@ Return ONLY a valid JSON object matching this schema:
 
         # Score = literal keyword coverage of the master resume: the same measure
         # the pipeline later applies to the delivered DOCX, so before/after compare.
-        det = _deterministic_score(final_matching, final_missing)
+        det = _keyword_result(final_matching + final_missing, jd_text, base_resume)
         score, score_10, rating = det["score"], det["score_scale_10"], det["score_rating"]
+        final_matching, final_missing = det["matching_keywords"], det["missing_keywords"]
         ai_score = parsed.get("score") if isinstance(parsed.get("score"), (int, float)) else None
 
         cand_name = base_resume.get("name", "Candidate")
@@ -675,6 +755,8 @@ Return ONLY a valid JSON object matching this schema:
             "missing_keywords": final_missing,
             "missing_keyword_contexts": final_missing_contexts,
             "total_keywords": tot,
+            **{k: det[k] for k in ("score_method", "requirements_met", "requirements_total", "required_missing",
+                                   "alternatives_covered", "alias_only", "projected_score") if k in det},
             "summary_feedback": parsed.get("summary_feedback") or "Your current summary does not effectively showcase your qualifications and alignment with this job.",
             "summary_match": bool(parsed.get("summary_match", False)),
         }

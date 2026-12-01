@@ -951,7 +951,7 @@ def db_get_jd_cache(cache_key: str) -> Optional[dict]:
         release_conn(conn, is_bad=is_bad)
 
 
-def db_put_jd_cache(cache_key: str, payload: dict) -> bool:
+def db_put_jd_cache(cache_key: str, payload: dict, replace: bool = False) -> bool:
     conn = get_conn()
     if not conn:
         return False
@@ -959,7 +959,8 @@ def db_put_jd_cache(cache_key: str, payload: dict) -> bool:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO jd_keyword_cache (cache_key, payload) VALUES (%s, %s) "
-                "ON CONFLICT (cache_key) DO NOTHING",
+                + ("ON CONFLICT (cache_key) DO UPDATE SET payload = EXCLUDED.payload" if replace
+                   else "ON CONFLICT (cache_key) DO NOTHING"),
                 (cache_key, json.dumps(payload, ensure_ascii=False)),
             )
         conn.commit()
