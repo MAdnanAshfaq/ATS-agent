@@ -1329,6 +1329,119 @@ function restoreLastActiveResult() {
   }
 }
 
+/* ── Result report: one readable page, most actionable first ────────────────
+   Verdict and a few numbers on top; then collapsible lists (questions for you,
+   what is left to fix, master-resume changes, what was fixed, interview prep).
+   Everything is set with textContent, never as HTML. */
+function renderResultReport(res) {
+  const root = document.getElementById("result-honesty-panel");
+  if (!root) return;
+  root.innerHTML = "";
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  const report = res.resume_report && Array.isArray(res.resume_report.findings) ? res.resume_report : null;
+  const rev = res.recruiter_review && res.recruiter_review.after ? res.recruiter_review : null;
+
+  // 1. Verdict
+  if (report) {
+    const v = report.verdict;
+    const text = { ready: "Ready to submit", ready_with_minor_issues: "Ready to submit, with a few notes",
+                   needs_fixes: "Needs fixes before you submit" }[v] || v;
+    const icon = { ready: "fa-circle-check", ready_with_minor_issues: "fa-circle-check", needs_fixes: "fa-triangle-exclamation" }[v] || "fa-circle-info";
+    const box = el("div", `rp-verdict rp-${v}`);
+    const i = el("i", `fa-solid ${icon}`); i.setAttribute("aria-hidden", "true");
+    const body = el("div", "rp-verdict-body");
+    body.appendChild(el("div", "rp-verdict-title", text));
+    const c = report.counts || {};
+    const parts = [];
+    if (c.blocker) parts.push(`${c.blocker} blocker${c.blocker > 1 ? "s" : ""}`);
+    if (c.pipeline_fixable) parts.push(`${c.pipeline_fixable} to polish`);
+    if (c.needs_you) parts.push(`${c.needs_you} need${c.needs_you > 1 ? "" : "s"} you`);
+    if (c.from_master) parts.push(`${c.from_master} in your master resume`);
+    if (rev && rev.verdict) body.appendChild(el("div", "rp-verdict-sub", rev.verdict));
+    else if (parts.length) body.appendChild(el("div", "rp-verdict-sub", parts.join(" · ")));
+    box.append(i, body);
+    root.appendChild(box);
+  }
+
+  // 2. Key numbers
+  const stats = [];
+  if (report) {
+    const cov = report.coverage || {};
+    if (report.keyword_score != null) stats.push(["Keyword coverage", `${report.keyword_score}%`, "measured on the delivered file"]);
+    if (cov.must_have_in_bullets) stats.push(["Must-haves in experience", cov.must_have_in_bullets, "shown as real work"]);
+  }
+  if (rev) {
+    const a = rev.after || {}, b = rev.before || {};
+    const mv = (k, suffix = "") => (a[k] == null ? "—" : `${a[k]}${suffix}`) +
+      (b[k] != null && a[k] != null && b[k] !== a[k] ? `  (was ${b[k]}${suffix})` : "");
+    stats.push(["Fit for the role", mv("fit_score"), "AI recruiter estimate"]);
+    stats.push(["Interview chance", mv("interview_probability", "%"), "AI recruiter estimate"]);
+  }
+  if (stats.length) {
+    const grid = el("div", "rp-stats");
+    stats.forEach(([label, value, note]) => {
+      const t = el("div", "rp-stat");
+      t.append(el("div", "rp-stat-label", label), el("div", "rp-stat-value", value), el("div", "rp-stat-note", note));
+      grid.appendChild(t);
+    });
+    root.appendChild(grid);
+  }
+
+  // 3. Lists, most actionable first
+  const findings = report ? report.findings : [];
+  const issues = fix => findings.filter(f => f.fix === fix).map(f => f.issue);
+  const group = (title, hint, items, tone, open) => {
+    items = (items || []).filter(Boolean);
+    if (!items.length) return;
+    const d = el("details", `rp-group rp-${tone}`);
+    if (open) d.open = true;
+    const sum = el("summary");
+    sum.append(el("span", "rp-group-title", title), el("span", "rp-count", String(items.length)));
+    d.appendChild(sum);
+    if (hint) d.appendChild(el("p", "rp-hint", hint));
+    const ul = el("ul", "rp-list");
+    items.forEach(t => {
+      const li = el("li");
+      if (typeof t === "object") {
+        li.appendChild(el("div", "rp-item-main", t.main));
+        if (t.was) li.appendChild(el("div", "rp-was", `Was: ${t.was}`));
+        if (t.now) li.appendChild(el("div", "rp-now", `Now: ${t.now}`));
+      } else {
+        li.textContent = t;
+      }
+      ul.appendChild(li);
+    });
+    d.appendChild(ul);
+    root.appendChild(d);
+  };
+
+  group("Questions only you can answer",
+    "Reply in HollaBuddy with the real answer and it is written into the resume. Nothing is made up without it.",
+    [...(rev ? (rev.needs_you || []).map(q => q.ask) : []), ...issues("you")], "ask", true);
+  group("Still to polish",
+    "Say “fix the rest” to HollaBuddy and it fixes these under the same rules.",
+    [...issues("pipeline"), ...(rev ? (rev.remaining || []).map(f => `${f.where ? f.where + ": " : ""}${f.problem}`) : [])],
+    "warn", report && report.verdict === "needs_fixes");
+  group("Change in your master resume", "These come from your master resume, so every future resume will repeat them.",
+    issues("master"), "info", false);
+  group("Fixed automatically", null,
+    rev ? (rev.fixed || []).map(f => ({ main: f.problem, was: f.old, now: f.new })) : [], "ok", false);
+  group("Be ready to discuss in interviews", "Added beyond your master resume, or numbers it does not show.",
+    [...(res.added_beyond_master || []),
+     ...(report ? (report.interview_prep_claims || []).map(c => `${c.company}: ${(c.numbers || []).join(", ")}`) : [])],
+    "info", false);
+  group("What the reviewer liked", null, rev ? rev.strengths : [], "ok", false);
+  if (!report) {
+    group("File checks", "How ATS parsers will read the delivered file.",
+      (res.parse_findings || []).map(f => f.issue || String(f)), "warn", true);
+  }
+}
+
 function displayResults(res, shouldScroll = true) {
   const dashboard = document.getElementById("results-dashboard");
   dashboard.classList.remove("hidden");
@@ -1354,167 +1467,29 @@ function displayResults(res, shouldScroll = true) {
     : "Not measured";
   document.getElementById("keywords-added-count").textContent = res.newly_added ? res.newly_added.length : (res.keywords_injected || 0);
 
-  // Newly added keyword pills
-  const addedPills = document.getElementById("newly-added-pills");
-  addedPills.innerHTML = "";
-  if (res.newly_added && res.newly_added.length > 0) {
-    res.newly_added.forEach(kw => {
-      const pill = document.createElement("span");
-      pill.className = "pill pill-success";
-      pill.textContent = kw;
-      addedPills.appendChild(pill);
-    });
-  } else {
-    addedPills.innerHTML = `<span class="pill pill-success">Master resume already matched all keywords!</span>`;
-  }
-
-  // Still missing pills
-  const missingPills = document.getElementById("still-missing-pills");
-  missingPills.innerHTML = "";
-  if (res.still_missing && res.still_missing.length > 0) {
-    res.still_missing.forEach(kw => {
-      const pill = document.createElement("span");
-      pill.className = "pill pill-warn";
-      pill.textContent = kw;
-      missingPills.appendChild(pill);
-    });
-  } else {
-    missingPills.innerHTML = `<span class="pill pill-success">Every job keyword is in the delivered file.</span>`;
-  }
-
-  // Interview prep + parse warnings, measured on the delivered file.
-  let extra = document.getElementById("result-honesty-panel");
-  if (!extra) {
-    extra = document.createElement("div");
-    extra.id = "result-honesty-panel";
-    extra.style.marginTop = "12px";
-    missingPills.parentNode.insertBefore(extra, missingPills.nextSibling);
-  }
-  extra.innerHTML = "";
-  const addSection = (title, items, cls) => {
-    if (!items || !items.length) return;
-    const h = document.createElement("div");
-    h.style.cssText = "font-weight:600;margin:10px 0 6px";
-    h.textContent = title;
-    extra.appendChild(h);
-    const wrap = document.createElement("div");
-    items.forEach(t => {
-      const pill = document.createElement("span");
-      pill.className = `pill ${cls}`;
-      pill.style.marginRight = "6px";
-      pill.textContent = t;
-      wrap.appendChild(pill);
-    });
-    extra.appendChild(wrap);
-  };
-  addSection("Added beyond your master resume — prepare to discuss these in interviews",
-    res.added_beyond_master, "pill-warn");
-  const report = res.resume_report;
-  if (report && Array.isArray(report.findings)) {
-    // The same measured report HollaBuddy answers from, grouped by who can fix it.
-    const verdictText = { ready: "Ready to submit: passes every check",
-      ready_with_minor_issues: "Ready to submit, with minor style notes",
-      needs_fixes: "Needs fixes before submitting" }[report.verdict] || report.verdict;
-    const head = document.createElement("div");
-    head.className = `report-verdict report-${report.verdict}`;
-    head.textContent = `Resume report: ${verdictText}`;
-    extra.appendChild(head);
-    // Coverage and believability side by side, from the same report HollaBuddy reads.
-    const cov = report.coverage || {}, bel = report.believability || {};
-    const grid = document.createElement("div");
-    grid.className = "report-grid";
-    const col = (title, rows) => {
-      const c = document.createElement("div");
-      c.className = "report-col";
-      const h = document.createElement("div");
-      h.className = "report-col-title";
-      h.textContent = title;
-      c.appendChild(h);
-      rows.forEach(([k, v]) => {
-        const r = document.createElement("div");
-        r.className = "report-row";
-        const kk = document.createElement("span"); kk.textContent = k;
-        const vv = document.createElement("strong"); vv.textContent = v;
-        r.append(kk, vv);
-        c.appendChild(r);
+  // Keyword pills: short terms only (sentences belong in the report lists below).
+  const fillPills = (id, items, cls, emptyText) => {
+    const wrap = document.getElementById(id);
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    if (items && items.length) {
+      items.forEach(kw => {
+        const pill = document.createElement("span");
+        pill.className = `pill ${cls}`;
+        pill.textContent = kw;
+        wrap.appendChild(pill);
       });
-      return c;
-    };
-    grid.append(
-      col("Coverage", [
-        ["Job keywords in file", report.keyword_score == null ? "—" : `${report.keyword_score}%`],
-        ["Must-have in bullets", cov.must_have_in_bullets || "—"],
-        ["Nice-to-have in file", cov.nice_to_have_in_file || "—"],
-        ["Core themes shown", cov.core_themes_shown || "—"],
-      ]),
-      col("Believability", [
-        ["Era flags", String(bel.era_flags ?? "—")],
-        ["Stuffed bullets", String(bel.stuffed_bullets ?? "—")],
-        ["New numbers to explain", String(bel.new_numeric_claims ?? "—")],
-        ["Bullets / words", bel.bullets_total == null ? "—" : `${bel.bullets_total} / ${bel.prose_words}`],
-      ]),
-    );
-    extra.appendChild(grid);
-    addSection("New numbers and claims to be ready to explain",
-      (report.interview_prep_claims || []).map(c => `${c.company}: ${(c.numbers || []).join(", ")}`), "pill-info");
-    const groups = [
-      ["pipeline", "Left after the automatic fixes (ask HollaBuddy to fix these)"],
-      ["master", "Comes from your master resume (change it there)"],
-      ["you", "Needs your decision"],
-    ];
-    groups.forEach(([fix, title]) => {
-      const items = report.findings.filter(f => f.fix === fix).map(f => f.issue);
-      addSection(title, items, fix === "pipeline" ? "pill-warn" : "pill-info");
-    });
-    if (!report.findings.length) {
-      addSection("Checks", ["No issues found by any check."], "pill-success");
+    } else {
+      const none = document.createElement("span");
+      none.className = "kw-empty";
+      none.textContent = emptyText;
+      wrap.appendChild(none);
     }
-  } else {
-    addSection("File checks (how ATS parsers will read the delivered file)",
-      (res.parse_findings || []).map(f => f.issue || String(f)), "pill-warn");
-  }
+  };
+  fillPills("newly-added-pills", res.newly_added, "pill-success", "Your master resume already had every job keyword.");
+  fillPills("still-missing-pills", res.still_missing, "pill-warn", "None. Every job keyword is in the delivered file.");
 
-  // Recruiter review: the "is this a good fit?" read, done by the pipeline itself.
-  const rev = res.recruiter_review;
-  if (rev && rev.after) {
-    const pct = v => (v == null ? "—" : `${v}`);
-    const moved = (k) => {
-      const b = rev.before && rev.before[k], a = rev.after[k];
-      return (b != null && a != null && b !== a) ? `${pct(b)} → ${pct(a)}` : pct(a);
-    };
-    const head = document.createElement("div");
-    head.className = "report-verdict";
-    head.style.marginTop = "14px";
-    head.textContent = `Recruiter review: ${rev.verdict || ""}`;
-    extra.appendChild(head);
-    const grid = document.createElement("div");
-    grid.className = "report-grid";
-    const c = document.createElement("div");
-    c.className = "report-col";
-    const t = document.createElement("div");
-    t.className = "report-col-title";
-    t.textContent = "Recruiter's estimate (an AI reviewer's opinion, not a measurement)";
-    c.appendChild(t);
-    [["Fit for the role", moved("fit_score")], ["ATS match", moved("ats_score")],
-     ["Interview chance", moved("interview_probability") + (rev.after.interview_probability == null ? "" : "%")]]
-      .forEach(([k, v]) => {
-        const r = document.createElement("div");
-        r.className = "report-row";
-        const kk = document.createElement("span"); kk.textContent = k;
-        const vv = document.createElement("strong"); vv.textContent = v;
-        r.append(kk, vv);
-        c.appendChild(r);
-      });
-    grid.appendChild(c);
-    extra.appendChild(grid);
-    addSection("Strengths the reviewer saw", rev.strengths, "pill-success");
-    addSection("Fixed automatically after the review",
-      (rev.fixed || []).map(f => `${f.problem} — now: ${f.new}`), "pill-success");
-    addSection("Questions only you can answer (real numbers or experience; never made up)",
-      (rev.needs_you || []).map(f => f.ask), "pill-info");
-    addSection("Reviewer flags still open (ask HollaBuddy to work on these)",
-      (rev.remaining || []).map(f => `${f.where ? f.where + ": " : ""}${f.problem}`), "pill-warn");
-  }
+  renderResultReport(res);
 
   window.lastResult = res;
   syncActiveResultStorage();
@@ -7736,6 +7711,8 @@ async function sendHollaBuddyMessage() {
     // A review HollaBuddy just ran replaces the one shown in the results panel.
     if (data.recruiter_review && window.lastResult) {
       window.lastResult.recruiter_review = data.recruiter_review;
+      const dash = document.getElementById("results-dashboard");
+      if (dash && !dash.classList.contains("hidden")) renderResultReport(window.lastResult);
     }
 
     // Pipeline Controller: Render action card & trigger execution if returned by HollaBuddy
@@ -9836,3 +9813,16 @@ document.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") document.querySelectorAll("details.history-more[open]").forEach(d => d.removeAttribute("open"));
 });
+
+
+// The results action bar sticks just below the app header, whose height changes
+// when it wraps on narrow screens.
+(function syncAppHeaderHeight() {
+  const apply = () => {
+    const h = document.querySelector(".app-header");
+    if (h) document.documentElement.style.setProperty("--app-header-h", `${h.offsetHeight}px`);
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", apply);
+  else apply();
+  window.addEventListener("resize", apply, { passive: true });
+})();

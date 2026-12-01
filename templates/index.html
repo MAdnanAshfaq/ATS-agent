@@ -21,7 +21,7 @@
   <script src="/static/theme.js"></script>
 
   <!-- Custom Styles -->
-  <link rel="stylesheet" href="/static/style.css?v=16">
+  <link rel="stylesheet" href="/static/style.css?v=17">
 
   <script>
     function hidePreviewLoader() {
@@ -835,73 +835,68 @@
 
         <!-- Final Results Dashboard (shown when complete) -->
         <div class="results-dashboard glass-card hidden" id="results-dashboard">
-          
-          <div class="results-header">
-            <div class="role-badge-row">
-              <span class="company-tag" id="res-company">Company</span>
-              <span class="role-tag" id="res-role">Role Title</span>
+
+          <!-- Sticky action bar: the job and the actions stay visible while the report scrolls -->
+          <div class="results-sticky" id="results-sticky">
+            <div class="results-sticky-title">
+              <span class="results-check" aria-hidden="true"><i class="fa-solid fa-circle-check"></i></span>
+              <div class="results-sticky-text">
+                <div class="results-kicker">Tailored resume ready</div>
+                <div class="results-job"><span id="res-company">Company</span><span class="results-dot" aria-hidden="true">·</span><span id="res-role">Role Title</span></div>
+              </div>
             </div>
-            <h2>Tailored Resume Ready!</h2>
+            <div class="results-actions" role="toolbar" aria-label="Resume actions">
+              <button id="preview-resume-btn" class="ra-btn ra-primary" onclick="previewCurrentResume()">
+                <i class="fa-solid fa-eye"></i><span>Preview</span>
+              </button>
+              <button id="download-pdf-btn" class="ra-btn" onclick="downloadCurrentResume('pdf')" title="Download PDF">
+                <i class="fa-solid fa-file-pdf"></i><span>PDF</span>
+              </button>
+              <button id="download-doc-btn" class="ra-btn" onclick="downloadCurrentResume('docx')" title="Download Word (.docx)">
+                <i class="fa-solid fa-file-word"></i><span>Word</span>
+              </button>
+              <button class="ra-btn" onclick="openCurrentCoverLetter()" title="AI cover letter">
+                <i class="fa-solid fa-envelope-open-text"></i><span>Cover letter</span>
+              </button>
+              <button class="ra-btn ra-icon" onclick="openOutputFolder()" title="Open output folder" aria-label="Open output folder">
+                <i class="fa-solid fa-folder-open"></i>
+              </button>
+            </div>
           </div>
 
-          <!-- Score Metrics Row -->
+          <!-- Scores -->
           <div class="metrics-row">
-            
             <div class="metric-card">
-              <span class="metric-label">Before Match Score</span>
-              <div class="metric-value text-muted" id="score-before">0%</div>
-              <span class="metric-sub">Base Resume Score</span>
+              <span class="metric-label">Before</span>
+              <div class="metric-value" id="score-before">0%</div>
+              <span class="metric-sub">Master resume</span>
             </div>
-
             <div class="metric-card highlight-card">
-              <span class="metric-label">After Match Score</span>
-              <div class="metric-value gradient-text" id="score-after">0%</div>
-              <span class="metric-sub" id="score-delta-badge">+0% Improvement</span>
+              <span class="metric-label">After</span>
+              <div class="metric-value" id="score-after">0%</div>
+              <span class="metric-sub" id="score-delta-badge">+0% keyword match</span>
             </div>
-
             <div class="metric-card">
-              <span class="metric-label">Keywords Injected</span>
-              <div class="metric-value text-emerald" id="keywords-added-count">0</div>
-              <span class="metric-sub">Newly embedded tech skills</span>
+              <span class="metric-label">Keywords added</span>
+              <div class="metric-value" id="keywords-added-count">0</div>
+              <span class="metric-sub">Job terms now in the file</span>
             </div>
-
           </div>
 
-          <!-- Newly Added Keywords Pills -->
+          <!-- Keywords -->
           <div class="keywords-summary-section">
             <div class="keywords-block">
-              <h4><i class="fa-solid fa-circle-check text-emerald"></i> Newly Injected Keywords:</h4>
-              <div class="keyword-pills-wrap" id="newly-added-pills">
-                <span class="pill pill-success">React</span>
-              </div>
+              <h4>Added</h4>
+              <div class="keyword-pills-wrap" id="newly-added-pills"></div>
             </div>
-
             <div class="keywords-block" id="still-missing-block">
-              <h4><i class="fa-solid fa-circle-exclamation text-amber"></i> Keywords Still Absent:</h4>
-              <div class="keyword-pills-wrap" id="still-missing-pills">
-                <span class="pill pill-warn">None</span>
-              </div>
+              <h4>Still missing</h4>
+              <div class="keyword-pills-wrap" id="still-missing-pills"></div>
             </div>
           </div>
 
-          <!-- Download Action Buttons -->
-          <div class="action-buttons-row">
-            <button id="preview-resume-btn" class="btn btn-blue btn-xl" onclick="previewCurrentResume()">
-              <i class="fa-solid fa-eye"></i> Preview Resume
-            </button>
-            <button id="download-doc-btn" class="btn btn-emerald btn-xl" onclick="downloadCurrentResume('docx')">
-              <i class="fa-solid fa-file-word"></i> Download .docx
-            </button>
-            <button id="download-pdf-btn" class="btn btn-cyan btn-xl" onclick="downloadCurrentResume('pdf')">
-              <i class="fa-solid fa-file-pdf"></i> Download .pdf
-            </button>
-            <button class="btn btn-purple btn-xl" onclick="openCurrentCoverLetter()">
-              <i class="fa-solid fa-envelope-open-text"></i> AI Cover Letter
-            </button>
-            <button class="btn btn-secondary btn-xl" onclick="openOutputFolder()">
-              <i class="fa-solid fa-folder-open"></i> Open Folder
-            </button>
-          </div>
+          <!-- Report: verdict, checks, questions and fixes (rendered by displayResults) -->
+          <div class="result-report" id="result-honesty-panel"></div>
 
           <!-- ── RESUME REFINEMENT COPILOT ── -->
           <div class="refine-copilot-card" id="refine-copilot-card">
@@ -2825,6 +2820,6 @@
   <script type="module" src="/static/antigravity/MainParticlesComponent.js"></script>
 
   <!-- JavaScript Application Bundle -->
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>
