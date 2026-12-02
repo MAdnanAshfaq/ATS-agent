@@ -210,6 +210,12 @@ def _context_block(campaign: dict) -> str:
         lines.append("Candidate applied on: (not recorded; say 'I applied' without a date)")
     if ctx.get("team_hint"):
         lines.append(f"Team: {ctx['team_hint']}")
+    hooks = ctx.get("hooks") or []
+    if hooks:
+        lines.append("\nCOMPANY FACTS (from their own website; mention at most ONE, only if it fits naturally):")
+        lines.extend(f"- {h.get('fact')}" for h in hooks)
+    else:
+        lines.append("\nCOMPANY FACTS: none researched. Say nothing about the company beyond the job posting.")
     lines.append("\nTOP REQUIREMENTS -> candidate's proof (use ONLY these proofs for claims about results):")
     for i, r in enumerate(ctx.get("top_requirements") or [], start=1):
         proof = r.get("proof_point") or "(no direct proof; do not claim this one)"
@@ -591,3 +597,39 @@ def apply_reply(campaign: dict, contact: dict, text: str, analysis: dict) -> dic
     if cls not in ("auto_reply", "bounce", "opt_out") and campaign.get("status") in ("draft", "active"):
         campaign["status"] = "replied"
     return entry
+
+
+# ── Results ────────────────────────────────────────────────────────────────────
+
+POSITIVE = ("interested", "referral", "redirect")
+
+
+def stats(campaigns: list[dict]) -> dict:
+    """Reply rates overall and per persona, for people who were actually contacted."""
+    rows: dict[str, dict] = {}
+    total = {"contacted": 0, "replied": 0, "positive": 0, "bounced": 0}
+    for camp in campaigns:
+        for c in camp.get("contacts") or []:
+            steps = (c.get("sequence") or {}).get("steps") or []
+            if not any(s.get("status") == "sent" for s in steps):
+                continue
+            replies = [r for r in c.get("replies") or [] if r.get("classification") != "auto_reply"]
+            row = rows.setdefault(c.get("persona") or "other", {"contacted": 0, "replied": 0, "positive": 0, "bounced": 0})
+            bounced = c.get("status") == "bounced" or any(r.get("classification") == "bounce" for r in replies)
+            replied = any(r.get("classification") != "bounce" for r in replies)
+            positive = any(r.get("classification") in POSITIVE for r in replies)
+            for bucket in (row, total):
+                bucket["contacted"] += 1
+                bucket["replied"] += int(replied)
+                bucket["positive"] += int(positive)
+                bucket["bounced"] += int(bounced)
+
+    def rate(b):
+        delivered = b["contacted"] - b["bounced"]
+        return round(100 * b["replied"] / delivered) if delivered > 0 else None
+
+    return {
+        "total": {**total, "reply_rate": rate(total)},
+        "by_persona": {k: {**v, "reply_rate": rate(v)} for k, v in rows.items()},
+        "interviewing": sum(1 for c in campaigns if c.get("status") == "interviewing"),
+    }

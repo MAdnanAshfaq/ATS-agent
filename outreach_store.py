@@ -269,3 +269,13 @@ def email_patterns(username: str, output_dir: Path) -> Iterator[dict]:
         patterns = get_email_patterns(username, output_dir)
         yield patterns
         save_campaign(username, output_dir, {"job_key": "_email_patterns", "domains": patterns}, _meta=True)
+
+
+def get_meta(username: str, output_dir: Path, name: str) -> dict:
+    """A per-user settings document such as "_mail" (never listed as a campaign)."""
+    return get_campaign(username, output_dir, f"_{name}", _meta=True) or {}
+
+
+def save_meta(username: str, output_dir: Path, name: str, doc: dict) -> None:
+    with _META_LOCK:
+        save_campaign(username, output_dir, {**doc, "job_key": f"_{name}"}, _meta=True)

@@ -473,6 +473,7 @@ app.register_blueprint(create_outreach_blueprint(
     get_output_dir=get_user_output_dir,
     get_settings=get_user_settings,
     load_master_resume=_load_current_master_resume,
+    get_secret=lambda: str(app.secret_key or ""),
 ))
 
 

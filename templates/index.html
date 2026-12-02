@@ -22,7 +22,7 @@
 
   <!-- Custom Styles -->
   <link rel="stylesheet" href="/static/style.css?v=17">
-  <link rel="stylesheet" href="/static/outreach.css?v=1">
+  <link rel="stylesheet" href="/static/outreach.css?v=2">
 
   <script>
     function hidePreviewLoader() {
@@ -1190,6 +1190,17 @@
           <div class="or-card">
             <div class="or-card-title">Your campaigns</div>
             <div id="or-campaign-list" class="or-campaign-list"><p class="or-muted">None yet.</p></div>
+          </div>
+          <div class="or-card" id="or-stats-card" hidden>
+            <div class="or-card-title">Results</div>
+            <div id="or-stats"></div>
+          </div>
+          <div class="or-card">
+            <div class="or-card-title-row">
+              <div class="or-card-title">Email account</div>
+              <span id="or-mail-badge" class="or-chip">Not connected</span>
+            </div>
+            <div id="or-mail"></div>
           </div>
         </aside>
         <div id="or-main" class="or-main">
@@ -2857,6 +2868,6 @@
 
   <!-- JavaScript Application Bundle -->
   <script src="/static/app.js?v=18"></script>
-  <script src="/static/outreach.js?v=1"></script>
+  <script src="/static/outreach.js?v=2"></script>
 </body>
 </html>

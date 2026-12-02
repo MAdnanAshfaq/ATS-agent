@@ -44,7 +44,7 @@
     closed: "Closed",
   };
 
-  const state = { campaigns: [], current: null, busy: new Set(), openContacts: new Set() };
+  const state = { campaigns: [], current: null, busy: new Set(), openContacts: new Set(), mail: null };
 
   const esc = (v) => (typeof escapeHtml === "function" ? escapeHtml(v == null ? "" : String(v)) : String(v == null ? "" : v));
   const toast = (msg, type) => (typeof showToast === "function" ? showToast(msg, type) : console.log(msg));
@@ -134,6 +134,106 @@
       $("or-campaign-list").innerHTML = `<p class="or-muted">${esc(e.message)}</p>`;
     }
     loadDue();
+    await loadMail();
+    loadStats();
+    checkInbox(false);
+  }
+
+  async function loadMail() {
+    try {
+      state.mail = (await api("/mail")).mail;
+    } catch (_) {
+      state.mail = null;
+    }
+    renderMail();
+    if (state.current) render(); // show or hide "Send now"
+  }
+
+  async function loadStats() {
+    try {
+      renderStats((await api("/stats")).stats);
+    } catch (_) { /* optional */ }
+  }
+
+  async function checkInbox(force) {
+    if (!state.mail || !state.mail.configured || state.mail.imap_status !== "ok") return;
+    try {
+      const data = await api("/replies/check", { method: "POST", body: { force: !!force } });
+      if (data.new) {
+        data.replies.forEach((r) => toast(`${r.contact} (${r.company}): ${REPLY_LABELS[r.classification] || r.classification}`,
+          ["interested", "referral"].includes(r.classification) ? "success" : "info"));
+        if (state.current) await openCampaign(state.current.job_key);
+        const list = await api("/campaigns");
+        state.campaigns = list.campaigns || [];
+        renderCampaignList();
+        loadDue();
+        loadStats();
+      } else if (force) {
+        toast(data.skipped ? "Checked a moment ago. Nothing new." : `No new replies (${data.watched || 0} people watched).`, "info");
+      }
+      if (!data.skipped) state.mail.last_checked = new Date().toISOString();
+      renderMail();
+    } catch (e) {
+      if (force) toast(e.message, "error");
+    }
+  }
+
+  function renderStats(st) {
+    const card = $("or-stats-card");
+    if (!card) return;
+    if (!st || !st.total.contacted) { card.hidden = true; return; }
+    card.hidden = false;
+    const pct = (v) => (v === null || v === undefined ? "—" : `${v}%`);
+    const rows = Object.entries(st.by_persona).map(([k, v]) => `
+      <div class="or-stat-row"><span>${esc(PERSONA_LABELS[k] || k)}</span><span>${v.replied}/${v.contacted - v.bounced}</span><strong>${pct(v.reply_rate)}</strong></div>`).join("");
+    $("or-stats").innerHTML = `
+      <div class="or-stat-big"><strong>${pct(st.total.reply_rate)}</strong><span>reply rate · ${st.total.contacted} contacted${st.total.positive ? ` · ${st.total.positive} positive` : ""}${st.interviewing ? ` · ${st.interviewing} interviewing` : ""}</span></div>
+      ${rows}
+      ${st.total.bounced ? `<div class="or-small or-muted">${st.total.bounced} bounced (not counted)</div>` : ""}`;
+  }
+
+  function renderMail() {
+    const box = $("or-mail");
+    const badge = $("or-mail-badge");
+    if (!box) return;
+    const m = state.mail || {};
+    const canSend = m.configured && m.smtp_status === "ok";
+    if (badge) {
+      badge.textContent = !m.configured ? "Not connected" : canSend ? "Sending + replies" : m.imap_status === "ok" ? "Replies only" : "Check settings";
+      badge.className = `or-chip ${!m.configured ? "" : canSend ? "or-chip-ok" : "or-chip-warn"}`;
+    }
+    const status = m.configured ? `
+      <div class="or-mail-status">
+        <div><i class="fa-solid ${m.smtp_status === "ok" ? "fa-circle-check or-ok" : "fa-circle-info or-warn"}"></i>
+          <strong>Sending:</strong> ${m.smtp_status === "ok" ? `works (${m.sent_today || 0}/${m.daily_cap} new today)` : esc(m.smtp_message || "not tested")}</div>
+        <div><i class="fa-solid ${m.imap_status === "ok" ? "fa-circle-check or-ok" : "fa-circle-xmark or-bad"}"></i>
+          <strong>Replies:</strong> ${m.imap_status === "ok" ? "checked automatically" : esc(m.imap_message || "not tested")}</div>
+        ${m.imap_status === "ok" ? `<div class="or-row-actions"><button type="button" class="btn btn-ghost-sm" data-action="check-inbox" data-busy-key="inbox"><i class="fa-solid fa-inbox"></i> Check replies now</button>
+          ${m.last_checked ? `<span class="or-small or-muted">Last checked ${esc(fmtDate(m.last_checked))} ${esc(new Date(m.last_checked).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}</span>` : ""}</div>` : ""}
+      </div>` : `<p class="or-muted">Optional. Connect your own mailbox so replies and bounces are picked up automatically (and emails can be sent from here where the server allows it).</p>`;
+    box.innerHTML = `${status}
+      <details class="or-mail-form">
+        <summary>${m.configured ? "Change account" : "Connect email"}</summary>
+        <form id="or-mail-form" autocomplete="off">
+          <label class="or-field"><span>Your email</span><input class="form-input" name="email" type="email" value="${esc(m.email || "")}" required></label>
+          <label class="or-field"><span>App password ${m.has_password ? "(saved; leave blank to keep)" : ""}</span>
+            <input class="form-input" name="password" type="password" autocomplete="new-password" placeholder="16-character app password"></label>
+          <p class="or-small or-muted">Gmail: turn on 2-Step Verification, then create one at <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">myaccount.google.com/apppasswords</a>. Never your normal password. It's stored encrypted.</p>
+          <label class="or-field"><span>Name shown to recipients</span><input class="form-input" name="from_name" value="${esc(m.from_name || "")}" maxlength="80"></label>
+          <label class="or-field"><span>New emails per day (max 40)</span><input class="form-input" name="daily_cap" type="number" min="1" max="40" value="${esc(m.daily_cap || 25)}"></label>
+          <details class="or-small"><summary>Other providers (server settings)</summary>
+            <div class="or-grid">
+              <label class="or-field"><span>SMTP host</span><input class="form-input" name="smtp_host" value="${esc(m.smtp_host || "")}"></label>
+              <label class="or-field"><span>SMTP port</span><input class="form-input" name="smtp_port" value="${esc(m.smtp_port || "")}"></label>
+              <label class="or-field"><span>IMAP host</span><input class="form-input" name="imap_host" value="${esc(m.imap_host || "")}"></label>
+              <label class="or-field"><span>IMAP port</span><input class="form-input" name="imap_port" value="${esc(m.imap_port || "")}"></label>
+            </div></details>
+          <div class="or-row-actions">
+            <button type="submit" class="btn btn-primary btn-sm" data-busy-key="mail-save"><i class="fa-solid fa-plug"></i> Save &amp; test</button>
+            ${m.configured ? `<button type="button" class="btn btn-ghost-sm or-danger-text" data-action="mail-remove">Disconnect</button>` : ""}
+          </div>
+        </form>
+      </details>`;
   }
 
   async function loadDue() {
@@ -299,6 +399,15 @@
               ? `<div class="or-proof">${esc(r.proof_point)}${r.proof_where ? ` <span class="or-muted">(${esc(r.proof_where)})</span>` : ""}</div>`
               : `<div class="or-proof or-proof-none">No bullet proves this. It won't be claimed.</div>`}
           </li>`).join("")}</ol>` : `<p class="or-muted">The job text wasn't saved with this run, so there's nothing to match yet. Messages will stay general.</p>`}
+        <div class="or-hooks">
+          <div class="or-card-title-row">
+            <div class="or-small"><strong>Company facts</strong> <span class="or-muted">from their own website, at most one per email</span></div>
+            <button type="button" class="btn btn-ghost-sm" data-action="research" data-busy-key="research" ${ctx.company_domain ? "" : 'disabled title="Add the company domain below first"'}>
+              <i class="fa-solid fa-magnifying-glass"></i> ${(ctx.hooks || []).length ? "Look again" : "Find facts"}</button>
+          </div>
+          ${(ctx.hooks || []).length ? `<ul>${ctx.hooks.map((h) => `<li>${esc(h.fact)} <a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer" title="${esc(h.quote)}">source</a></li>`).join("")}</ul>`
+            : ctx.researched_at ? `<p class="or-small or-muted">Nothing specific on their site. Messages won't mention the company beyond the posting.</p>` : ""}
+        </div>
       </div>
 
       <div class="or-card">
@@ -461,8 +570,12 @@
           ${isLi
             ? `<button type="button" class="btn btn-secondary btn-sm" data-action="copy-body" ${ids}><i class="fa-regular fa-copy"></i> Copy</button>
                ${ct.linkedin_url ? `<a class="btn btn-secondary btn-sm" href="${esc(ct.linkedin_url)}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-linkedin"></i> Open profile</a>` : ""}`
-            : `<button type="button" class="btn btn-secondary btn-sm" data-action="copy-email" ${ids}><i class="fa-regular fa-copy"></i> Copy</button>
-               ${ct.email && editable ? `<button type="button" class="btn btn-secondary btn-sm" data-action="mailto" ${ids}><i class="fa-solid fa-envelope-open-text"></i> Open in email app</button>` : ""}`}
+            : `${ct.email && editable && state.mail && state.mail.configured && state.mail.smtp_status === "ok"
+                  ? `<button type="button" class="btn btn-primary btn-sm" data-action="send-now" ${ids} ${busy}><i class="fa-solid fa-paper-plane"></i> Send now</button>` : ""}
+               <button type="button" class="btn btn-secondary btn-sm" data-action="copy-email" ${ids}><i class="fa-regular fa-copy"></i> Copy</button>
+               ${ct.email && editable && s.step === 0 ? `<button type="button" class="btn btn-secondary btn-sm" data-action="gmail" ${ids} title="Opens a Gmail draft with this email filled in"><i class="fa-brands fa-google"></i> Open in Gmail</button>` : ""}
+               ${ct.email && editable && s.step > 0 ? `<a class="btn btn-secondary btn-sm" href="https://mail.google.com/mail/#search/${encodeURIComponent(`to:${ct.email}`)}" target="_blank" rel="noopener noreferrer" title="Open your first email in Gmail, click Reply, and paste this follow-up so it stays in the same thread"><i class="fa-brands fa-google"></i> Reply in Gmail thread</a>` : ""}
+               ${ct.email && editable ? `<button type="button" class="btn btn-ghost-sm" data-action="mailto" ${ids}><i class="fa-solid fa-envelope-open-text"></i> Email app</button>` : ""}`}
           ${editable ? `<button type="button" class="btn btn-primary btn-sm" data-action="mark-sent" ${ids} ${busy}><i class="fa-solid fa-check"></i> I sent it</button>
             <button type="button" class="btn btn-ghost-sm" data-action="skip" ${ids} ${busy}>Skip</button>`
             : s.status !== "stopped" ? `<button type="button" class="btn btn-ghost-sm" data-action="undo" ${ids} ${busy}>Undo</button>` : ""}
@@ -672,6 +785,46 @@
           toast("Added. Write their messages when you're ready.", "success");
         });
       }
+      case "check-inbox":
+        return run("inbox", async () => checkInbox(true));
+      case "mail-remove":
+        if (!confirm("Disconnect this email account? Sent emails stay sent.")) return;
+        return run("mail-remove", async () => {
+          state.mail = (await api("/mail", { method: "POST", body: { remove: true } })).mail;
+          renderMail();
+          if (state.current) render();
+        });
+      case "research":
+        return run("research", async () => {
+          el.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Reading their site…`;
+          const data = await api(`${campaignPath()}/research`, { method: "POST", body: {} });
+          applyResponse(data);
+          const n = (data.campaign.context.hooks || []).length;
+          toast(data.research.error || (n ? `Found ${n} fact${n === 1 ? "" : "s"}. Rewrite messages to use them.` : "Nothing specific found."), n ? "success" : "info");
+        });
+      case "gmail": {
+        const { ct, s } = findStep(contactId, stepId);
+        const v = readStepInputs(contactId, stepId);
+        const url = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(ct.email)}&su=${encodeURIComponent(v.subject ?? s.subject)}&body=${encodeURIComponent(fullBody({ ...s, body: v.body ?? s.body }))}`;
+        window.open(url, "_blank", "noopener");
+        toast("Send it in Gmail, then click \"I sent it\" here.", "info");
+        return;
+      }
+      case "send-now":
+        return run(`step-${stepId}`, async () => {
+          await saveStepIfChanged(contactId, stepId);
+          const path = `${campaignPath()}/contacts/${contactId}/steps/${stepId}/send`;
+          let data;
+          try {
+            data = await api(path, { method: "POST", body: {} });
+          } catch (err) {
+            if (!/isn't verified/.test(err.message) || !confirm(err.message)) throw err;
+            data = await api(path, { method: "POST", body: { confirm_unverified: true } });
+          }
+          applyResponse(data);
+          loadMail();
+          toast(`Sent to ${data.sent_to}. Follow-ups are scheduled.`, "success");
+        });
       case "generate-all":
         return run("generate-all", async () => {
           el.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Writing and reviewing…`;
@@ -782,6 +935,18 @@
   }
 
   async function onSubmit(e) {
+    if (e.target.id === "or-mail-form") {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      return run("mail-save", async () => {
+        const data = await api("/mail", { method: "POST", body });
+        state.mail = data.mail;
+        renderMail();
+        if (state.current) render();
+        const m = data.mail;
+        toast(m.imap_status === "ok" ? (m.smtp_status === "ok" ? "Connected. You can send from here." : "Connected for replies. Send with Open in Gmail.") : m.imap_message, m.imap_status === "ok" ? "success" : "error");
+      });
+    }
     if (e.target.id !== "or-add-form") return;
     e.preventDefault();
     const body = Object.fromEntries(new FormData(e.target).entries());

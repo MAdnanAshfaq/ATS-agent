@@ -495,3 +495,19 @@ No paid API is required:
 - **Call budget:** 1 call per job (context), 1 per person (writing) plus 1 only when the draft has a hard
   problem (unsourced number, placeholder, cliché), 0–1 per reply (bounces, out-of-office and unsubscribes are
   handled by rules).
+
+### Sending, replies, research and results (added)
+
+- **Email account** (Outreach tab, left): your own address + an app password, stored encrypted (Fernet, key
+  derived from `AUTH_SECRET_KEY`). Saving tests both directions.
+- **Sending:** "Send now" over SMTP where the server allows it: plain text, follow-ups threaded with
+  `In-Reply-To`/`References`, daily cap on new emails (default 25, max 40), 20 s minimum between sends,
+  confirmation for unverified addresses. **Render's free tier blocks outbound SMTP (25/465/587)**; the app
+  detects this and the UI offers "Open in Gmail" (prefilled draft) and "Reply in Gmail thread" for follow-ups.
+  Running locally (Start_Agent.bat) or on a paid Render instance enables "Send now".
+- **Replies & bounces:** IMAP (993, not blocked) is checked when the tab opens (at most every 5 min) or on demand.
+  Replies are classified, sequences stop, bounces trigger the next email guess, and each message is recorded once.
+- **Company facts:** homepage/about page read over HTTP; up to 3 facts, each kept only if its quote is on the page.
+- **Results:** reply rate overall and per persona (bounces excluded), positives, interviewing count.
+- Not built, by choice: Apollo API (paid), Gmail API (OAuth verification; testing-mode tokens expire weekly),
+  background auto-send (Render free instances sleep).

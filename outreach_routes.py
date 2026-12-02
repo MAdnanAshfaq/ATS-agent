@@ -10,7 +10,9 @@ logged-in user's name.
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -18,13 +20,14 @@ from typing import Any, Callable, Iterator
 from flask import Blueprint, jsonify, request
 
 import email_finder
+import outreach_mail as mail
 import outreach_store as store
 from outreach_context import (
     MAX_CONTACTS_PER_CAMPAIGN, PERSONA_LABELS, PERSONAS, build_context, candidate_profile,
     make_contact, parse_contacts_csv,
 )
 from outreach_generator import (
-    allowed_numbers, apply_reply, classify_reply, due_items, edit_step, generate_sequence, mark_step,
+    allowed_numbers, apply_reply, classify_reply, due_items, edit_step, generate_sequence, mark_step, stats,
 )
 
 CAMPAIGN_STATUSES = ("draft", "active", "replied", "interviewing", "closed")
@@ -55,6 +58,7 @@ def create_outreach_blueprint(
     get_output_dir: Callable[[], Path],
     get_settings: Callable[[], dict],
     load_master_resume: Callable[[], dict],
+    get_secret: Callable[[], str] = lambda: "",
     use_llm: bool = True,
 ) -> Blueprint:
     bp = Blueprint("outreach", __name__, url_prefix="/api/outreach")
@@ -389,10 +393,22 @@ def create_outreach_blueprint(
         with _llm_scope():
             analysis = classify_reply(text, camp, contact, candidate_profile(load_master_resume() or {}),
                                       use_llm=use_llm)
+        entry, camp = _record_reply(user, out, key, contact_id, text, analysis)
+        return _respond(camp, reply=entry)
+
+    def _record_reply(user: str, out: Path, key: str, contact_id: str, text: str, analysis: dict,
+                      message_id: str = "") -> tuple[dict, dict]:
+        """Store a reply, stop the sequence, and learn from it (format confirmed, or bounced)."""
         with store.campaign_lock(user, key):
             camp = store.get_campaign(user, out, key)
             c = _contact(camp, contact_id)
+            if message_id:
+                if message_id in (c.get("seen_message_ids") or []):
+                    return {}, camp
+                c.setdefault("seen_message_ids", []).append(message_id)
             entry = apply_reply(camp, c, text, analysis)
+            if message_id:
+                entry["source"] = "inbox"
             cls = analysis.get("classification")
             if c.get("email") and cls == "bounce":
                 # That address format failed for this company: suggest the next one.
@@ -407,7 +423,7 @@ def create_outreach_blueprint(
                 with store.email_patterns(user, out) as patterns:
                     email_finder.learn(patterns, c["email"], c["full_name"], "got a reply")
             store.save_campaign(user, out, camp)
-        return _respond(camp, reply=entry)
+        return entry, camp
 
     @bp.route("/campaigns/<job_key>/generate-all", methods=["POST"])
     @_guard
@@ -481,6 +497,194 @@ def create_outreach_blueprint(
         return jsonify({"success": True, "domain": domain, "candidates": cands,
                         "mx": email_finder.domain_accepts_mail(domain),
                         "known_pattern": (known or {}).get("pattern")})
+
+    # ── Company research ───────────────────────────────────────────────────────
+
+    @bp.route("/campaigns/<job_key>/research", methods=["POST"])
+    @_guard
+    def research(job_key):
+        user, out, key, camp = _load(job_key)
+        domain = (camp.get("context") or {}).get("company_domain")
+        if not domain:
+            raise ValueError("Add the company's domain first (under 'Who to contact').")
+        from company_research import find_hooks
+        with _llm_scope():
+            result = find_hooks(camp.get("company") or "", camp.get("role") or "", domain, use_llm=use_llm)
+        with store.campaign_lock(user, key):
+            camp = store.get_campaign(user, out, key)
+            camp["context"]["hooks"] = result["hooks"]
+            camp["context"]["researched_at"] = store.now_iso()
+            store.save_campaign(user, out, camp)
+        return _respond(camp, research=result)
+
+    # ── Email account (send from your own mailbox, pick up replies) ────────────
+
+    def _mail_cfg(user: str, out: Path) -> tuple[dict, str]:
+        doc = store.get_meta(user, out, "mail")
+        return doc, mail.decrypt(get_secret(), doc.get("password_enc", ""))
+
+    def _public_mail(doc: dict, password: str) -> dict:
+        return {k: doc.get(k) for k in ("email", "from_name", "smtp_host", "smtp_port", "imap_host", "imap_port",
+                                        "daily_cap", "smtp_status", "smtp_message", "imap_status", "imap_message",
+                                        "tested_at", "last_checked")} | {
+            "configured": bool(doc.get("email") and password), "has_password": bool(password),
+            "sent_today": _sent_today(doc)}
+
+    def _sent_today(doc: dict) -> int:
+        log = doc.get("send_log") or {}
+        return int(log.get(mail.utc_today(), 0))
+
+    @bp.route("/mail", methods=["GET"])
+    @_guard
+    def mail_get():
+        user, out = get_username(), get_output_dir()
+        doc, pw = _mail_cfg(user, out)
+        return jsonify({"success": True, "mail": _public_mail(doc, pw)})
+
+    @bp.route("/mail", methods=["POST"])
+    @_guard
+    def mail_save():
+        data = request.get_json(silent=True) or {}
+        user, out = get_username(), get_output_dir()
+        doc, pw = _mail_cfg(user, out)
+        if data.get("remove"):
+            store.save_meta(user, out, "mail", {})
+            return jsonify({"success": True, "mail": _public_mail({}, "")})
+        cfg = mail.normalize_config(data, doc)
+        new_pw = str(data.get("password") or "").replace(" ", "")
+        if cfg["email"] != doc.get("email") and not new_pw:
+            pw = ""  # different account: the old password doesn't apply
+        if new_pw:
+            pw = new_pw
+        doc.update(cfg)
+        doc["password_enc"] = mail.encrypt(get_secret(), pw) if pw else ""
+        if not pw:
+            raise ValueError("Enter the app password for this email account.")
+        # Test both directions now so the UI knows whether "Send now" can work on this server.
+        smtp_r = mail.test_smtp(cfg, pw)
+        imap_r = mail.test_imap(cfg, pw)
+        doc.update({"smtp_status": smtp_r["kind"], "smtp_message": smtp_r["message"],
+                    "imap_status": imap_r["kind"], "imap_message": imap_r["message"], "tested_at": store.now_iso()})
+        store.save_meta(user, out, "mail", doc)
+        return jsonify({"success": True, "mail": _public_mail(doc, pw)})
+
+    @bp.route("/campaigns/<job_key>/contacts/<contact_id>/steps/<step_id>/send", methods=["POST"])
+    @_guard
+    def send_step(job_key, contact_id, step_id):
+        """Send one email from the user's mailbox (threaded for follow-ups), then mark it sent."""
+        data = request.get_json(silent=True) or {}
+        user, out, key, camp = _load(job_key)
+        doc, pw = _mail_cfg(user, out)
+        if not (doc.get("email") and pw):
+            raise ValueError("Connect your email account first (Email account, left).")
+        if doc.get("smtp_status") == "blocked":
+            raise ValueError(doc.get("smtp_message") or "This server can't send email. Use 'Open in Gmail'.")
+        c = _contact(camp, contact_id)
+        steps = (c.get("sequence") or {}).get("steps") or []
+        step = next((x for x in steps if x["id"] == step_id), None)
+        if not step:
+            raise LookupError("Step not found")
+        if step["channel"] != "email" or step["status"] != "draft":
+            raise ValueError("Only unsent emails can be sent.")
+        if not c.get("email"):
+            raise ValueError("This person has no email address.")
+        if c.get("status") in ("bounced", "opted_out", "replied", "stopped"):
+            raise ValueError(f"Not sending: {c['full_name']} is {c['status'].replace('_', ' ')}.")
+        if c.get("email_status") != "verified" and not data.get("confirm_unverified"):
+            return jsonify({"success": False, "needs_confirm": True,
+                            "error": "This address isn't verified. Send anyway? If it bounces you'll get the next guess."}), 409
+        prev = next((x for x in steps if x["channel"] == "email" and x["step"] == step["step"] - 1), None)
+        if prev and prev["status"] == "draft":
+            raise ValueError("Send the earlier email first (or skip it).")
+        cap = int(doc.get("daily_cap") or mail.DEFAULT_DAILY_CAP)
+        if step["step"] == 0 and _sent_today(doc) >= cap:
+            raise ValueError(f"Daily limit reached ({cap} new emails). Sending more from one inbox looks like spam; "
+                             "the rest will be here tomorrow.")
+        last = doc.get("last_sent_ts") or 0
+        if time.time() - last < 20:
+            raise ValueError("Wait a few seconds between emails, so your inbox doesn't look automated.")
+
+        body = step["body"] + (f"\n\n{step['signature']}" if step.get("signature") else "")
+        thread = [x.get("message_id") for x in steps if x["channel"] == "email" and x["step"] < step["step"] and x.get("message_id")]
+        try:
+            message_id = mail.send(doc, pw, c["email"], step["subject"] or (camp.get("role") or "Hello"), body,
+                                   in_reply_to=thread[-1] if thread else "", references=" ".join(thread[:-1]))
+        except mail.MailError as e:
+            if e.kind == "blocked":
+                doc.update({"smtp_status": "blocked", "smtp_message": str(e)})
+                store.save_meta(user, out, "mail", doc)
+            raise ValueError(str(e))
+
+        doc = store.get_meta(user, out, "mail") or doc
+        log = doc.get("send_log") or {}
+        if step["step"] == 0:
+            log = {mail.utc_today(): int(log.get(mail.utc_today(), 0)) + 1}
+        doc.update({"send_log": log, "last_sent_ts": time.time()})
+        store.save_meta(user, out, "mail", doc)
+        with store.campaign_lock(user, key):
+            camp = store.get_campaign(user, out, key)
+            c = _contact(camp, contact_id)
+            st = mark_step(c, step_id, "sent")
+            st["message_id"], st["sent_via"] = message_id, "smtp"
+            if camp.get("status") == "draft":
+                camp["status"] = "active"
+            store.save_campaign(user, out, camp)
+        return _respond(camp, sent_to=c["email"])
+
+    @bp.route("/replies/check", methods=["POST"])
+    @_guard
+    def check_replies():
+        """Look in the inbox for replies and bounces from everyone in an active sequence."""
+        data = request.get_json(silent=True) or {}
+        user, out = get_username(), get_output_dir()
+        doc, pw = _mail_cfg(user, out)
+        if not (doc.get("email") and pw):
+            return jsonify({"success": True, "configured": False, "new": 0})
+        if not data.get("force") and doc.get("last_checked_ts") and time.time() - doc["last_checked_ts"] < 300:
+            return jsonify({"success": True, "configured": True, "new": 0, "skipped": "checked recently"})
+        watch, where = [], {}
+        for camp in store.list_campaigns(user, out):
+            for c in camp.get("contacts") or []:
+                steps = (c.get("sequence") or {}).get("steps") or []
+                sent = [s for s in steps if s["channel"] == "email" and s.get("sent_at")]
+                if not c.get("email") or not sent or c.get("status") in ("bounced", "opted_out"):
+                    continue
+                since = min(datetime.fromisoformat(s["sent_at"]) for s in sent)
+                watch.append({"contact_id": c["id"], "email": c["email"], "since": since,
+                              "seen": set(c.get("seen_message_ids") or [])})
+                where[c["id"]] = (camp["job_key"], camp, c)
+        try:
+            found = mail.fetch_messages(doc, pw, watch) if watch else []
+        except mail.MailError as e:
+            raise ValueError(str(e))
+        doc = store.get_meta(user, out, "mail") or doc
+        doc["last_checked_ts"], doc["last_checked"] = time.time(), store.now_iso()
+        store.save_meta(user, out, "mail", doc)
+        master = None
+        recorded = []
+        for f in found:
+            if f["contact_id"] not in where:
+                continue
+            key, camp, c = where[f["contact_id"]]
+            if f["kind"] == "bounce":
+                analysis = {"classification": "bounce", "summary": "The email bounced.", "suggested_response": "",
+                            "next_step": "Try the next likely address, or use the LinkedIn note.", "referred_contact": None}
+            else:
+                if master is None:
+                    master = load_master_resume() or {}
+                with _llm_scope():
+                    analysis = classify_reply(f["text"], camp, c, candidate_profile(master), use_llm=use_llm)
+            entry, _ = _record_reply(user, out, key, c["id"], f["text"], analysis, message_id=f["message_id"])
+            if entry:
+                recorded.append({"job_key": key, "contact": c["full_name"], "company": camp.get("company"),
+                                 "classification": entry.get("classification")})
+        return jsonify({"success": True, "configured": True, "new": len(recorded), "replies": recorded,
+                        "watched": len(watch)})
+
+    @bp.route("/stats", methods=["GET"])
+    @_guard
+    def get_stats():
+        return jsonify({"success": True, "stats": stats(store.list_campaigns(get_username(), get_output_dir()))})
 
     # ── Due queue ──────────────────────────────────────────────────────────────
 
