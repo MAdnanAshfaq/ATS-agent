@@ -5336,6 +5336,7 @@ async function submitResumeRefinement(opts = {}) {
         current_resume: currentResume,
         replacement_resume: opts.replacementResume || null,
         change_summary: opts.changeSummary || "",
+        prior_summary: opts.priorSummary || "",
         jd_text: (window.lastResult && window.lastResult.jd_text) ? window.lastResult.jd_text : (analyzeJdText || ""),
       }),
     });
@@ -5349,6 +5350,26 @@ async function submitResumeRefinement(opts = {}) {
     }
     if (!res.ok || !data.success) {
       throw new Error(data.error || "Failed to refine resume");
+    }
+
+    if (data.changed === false) {
+      // Nothing was saved: say so plainly instead of reporting success.
+      updateStepState(4, "error", "No change made");
+      stopTimer();
+      stopExecutionState("failed");
+      logTerminal("warning", `[Refiner] ${data.change_summary}`);
+      if (typeof activeHollaBuddyPipelineWidget !== "undefined" && activeHollaBuddyPipelineWidget) {
+        activeHollaBuddyPipelineWidget.fail(data.change_summary);
+      }
+      if (typeof appendHollaBuddyMessage === "function") {
+        appendHollaBuddyMessage("assistant", `**Your resume was not changed.** ${data.change_summary} Tell me exactly what to change (which bullet, and the new wording or fact) and I'll try again.`);
+      }
+      if (statusBox && statusText) {
+        statusText.textContent = data.change_summary;
+        statusBox.classList.remove("hidden");
+      }
+      showToast("No change was made to the resume.", "warning");
+      return;
     }
 
     // Step completion on main page pipeline visualizer
@@ -5394,6 +5415,10 @@ async function submitResumeRefinement(opts = {}) {
         match.relative_file_path = data.relative_path;
         match.tailored_resume = data.updated_resume;
       }
+    }
+    // HollaBuddy's chat context must use the saved version from now on.
+    if (hollabuddyActiveJob && (!company || (hollabuddyActiveJob.company || "").toLowerCase() === company.toLowerCase())) {
+      hollabuddyActiveJob.output_file = data.output_file;
     }
 
     if (typeof activeHollaBuddyPipelineWidget !== "undefined" && activeHollaBuddyPipelineWidget) {
@@ -7917,6 +7942,16 @@ function createHollaBuddyPipelineWidget(title, initialStatus, totalSteps = 7, ic
         const targetCompany = resultData.company || (window.lastResult ? window.lastResult.company : "") || analyzeCompany || "";
         const targetPath = resultData.relative_path || (window.lastResult ? window.lastResult.relative_path : "") || "";
 
+        // Button 0: Preview the exact file that was just saved
+        if (targetPath) {
+          const pvBtn = document.createElement("button");
+          pvBtn.type = "button";
+          pvBtn.className = "hb-action-btn hb-action-btn-primary";
+          pvBtn.innerHTML = `<i class="fa-solid fa-eye"></i> Open Preview`;
+          pvBtn.onclick = () => openPreviewModal(targetPath, targetCompany || "Tailored Resume", resultData.role || "");
+          actionsEl.appendChild(pvBtn);
+        }
+
         // Button 1: Open in Visual Studio Editor
         const editBtn = document.createElement("button");
         editBtn.type = "button";
@@ -8223,7 +8258,9 @@ async function executeHollaBuddyAction(action) {
           company: activeCo,
           role: activeRo,
           folderPath,
-          currentResume: (matchedApp ? (matchedApp.tailored_resume || matchedApp.resume_json) : null) || (window.lastResult ? window.lastResult.tailored_resume : null),
+          // The review may have already fixed the resume this turn: edit that version.
+          currentResume: (action.params && action.params.current_resume) || (matchedApp ? (matchedApp.tailored_resume || matchedApp.resume_json) : null) || (window.lastResult ? window.lastResult.tailored_resume : null),
+          priorSummary: action.params ? (action.params.prior_summary || "") : "",
           // Set when HollaBuddy's review already fixed the resume: save it as-is.
           replacementResume: action.params ? action.params.replacement_resume : null,
           changeSummary: action.params ? action.params.change_summary : ""

@@ -4178,16 +4178,7 @@ def hollabuddy_chat():
         measured_report=measured_report,
         live_review=live_review_text,
     )
-    if review_result and review_result.get("changed"):
-        # Save the fixed resume and rebuild Word/PDF through the normal refine path.
-        rev = review_result.get("review") or {}
-        n_fixed = len(rev.get("fixed") or []) + len(review_result.get("rule_notes") or [])
-        res["action"] = {"type": "refine_resume", "params": {
-            "company": company, "role": role,
-            "instruction": "Apply HollaBuddy's review fixes",
-            "replacement_resume": review_result["resume"],
-            "change_summary": f"HollaBuddy review: {n_fixed} fix(es) applied after checking them against the system's rules.",
-        }}
+    res["action"] = _resolve_chat_action(res.get("action"), message, drafted_resume, review_result, company, role)
     if review_result and review_result.get("review"):
         res["recruiter_review"] = review_result["review"]
     return jsonify({"success": True, **res})
@@ -4204,6 +4195,47 @@ _REVIEW_Q = re.compile(
 
 def _is_review_question(message: str) -> bool:
     return bool(_REVIEW_Q.search(message or ""))
+
+
+_RERUN_Q = re.compile(r"\b(re-?run|run (?:the )?pipeline|re-?tailor|tailor (?:it |my resume |the resume )?again|"
+                      r"start over|from scratch|regenerate (?:the |my )?(?:whole |entire )?resume|new resume|"
+                      r"keywords?)\b", re.I)
+
+
+def _resolve_chat_action(action, message, drafted_resume, review_result, company, role):
+    """The one action to run for this chat turn.
+
+    - A change the candidate asked for is never replaced by the review's own fixes:
+      when both exist, the requested change is applied on top of the fixed resume.
+    - Asking for an edit to an existing resume edits it; the full tailoring
+      pipeline (which rebuilds from the master and drops the request) runs only
+      when the candidate asks for a re-run or new keywords.
+    """
+    action = action if isinstance(action, dict) and action.get("type") else None
+    if action and action["type"] == "tailor_resume" and drafted_resume and not _RERUN_Q.search(message or ""):
+        action = {"type": "refine_resume", "params": {"company": company, "role": role, "instruction": message}}
+
+    reviewed = review_result if (review_result and review_result.get("changed") and review_result.get("resume")) else None
+    if not reviewed:
+        return action
+    rev = reviewed.get("review") or {}
+    n_fixed = len(rev.get("fixed") or []) + len(reviewed.get("rule_notes") or [])
+    review_summary = f"HollaBuddy review: {n_fixed} fix(es) applied after checking them against the system's rules."
+    if action and action["type"] == "refine_resume":
+        params = dict(action.get("params") or {})
+        if (params.get("instruction") or params.get("prompt") or "").strip():
+            # Apply the candidate's request to the already-fixed resume.
+            params.setdefault("company", company)
+            params.setdefault("role", role)
+            params["current_resume"] = reviewed["resume"]
+            params["prior_summary"] = review_summary
+            return {"type": "refine_resume", "params": params}
+    return {"type": "refine_resume", "params": {
+        "company": company, "role": role,
+        "instruction": "Apply HollaBuddy's review fixes",
+        "replacement_resume": reviewed["resume"],
+        "change_summary": review_summary,
+    }}
 
 
 _USED_TOOL = re.compile(r"\b(?:i|we)\s+(?:have\s+)?(?:used|use|worked with|built (?:\w+ ){0,3}(?:with|in|on)|ran|deployed|"
@@ -5247,11 +5279,12 @@ def refine_resume_api():
 
         # Sibling or existing output folder match by company name
         if not target_dir and company and user_output_dir.exists():
+            exact = f"{slugify(company)}_{slugify(role)}"[:80].lower() if role else ""
             co_slug = _safe_slugify(company).lower()
-            for sub in user_output_dir.iterdir():
-                if sub.is_dir() and co_slug and co_slug in sub.name.lower():
-                    target_dir = sub
-                    break
+            subs = sorted((s for s in user_output_dir.iterdir() if s.is_dir() and s.name != "logs"),
+                          key=lambda p: p.stat().st_mtime, reverse=True)
+            target_dir = next((s for s in subs if exact and s.name.lower() == exact), None) or \
+                (None if role else next((s for s in subs if co_slug and co_slug in s.name.lower()), None))
 
         if not target_dir:
             if company and role:
@@ -5366,49 +5399,35 @@ def refine_resume_api():
             except Exception as _rule_err:
                 logging.warning(f"[Refine] System rule pass note: {_rule_err}")
 
+        # Did anything actually change? HollaBuddy's reply is written before this runs,
+        # so the UI reports the real outcome from this flag, never the reply's promise.
+        def _canon(r):
+            try:
+                return json.dumps(r, sort_keys=True, ensure_ascii=False)
+            except Exception:
+                return str(r)
+        resume_changed = _canon(refined_resume) != _canon(current_resume)
+        prior_summary = (data.get("prior_summary") or "").strip()
+        if prior_summary:
+            change_summary = f"{prior_summary} {change_summary}".strip()
+        if not resume_changed and not prior_summary:
+            reason = change_summary if "issue" in (change_summary or "").lower() else \
+                "The edit came back identical to the current resume, or the system rules removed it (for example a tool that isn't in your master resume)."
+            return jsonify({
+                "success": True, "changed": False,
+                "change_summary": f"No change was made. {reason}",
+                "folder_path": str(target_dir),
+                "updated_resume": current_resume,
+            })
+
         # 5. Save updated tailored_resume.json
         with open(tailored_json_path, "w", encoding="utf-8") as f:
             json.dump(refined_resume, f, indent=2, ensure_ascii=False)
 
-        # 6. Rebuild .docx document (check original master docx template first)
-        user_orig_docx = user_data_dir / "master_resume_original.docx"
-        orig_docx_path = user_orig_docx if user_orig_docx.exists() else (BASE_DIR / "master_resume_original.docx")
-
+        # 6-7. Rebuild Word and PDF inside target_dir itself (next to tailored_resume.json,
+        # which is what the preview reads), refreshing the delivered *Resume* files there.
         effective_role = refined_resume.get("target_role") or role
-
-        doc_path = None
-        if orig_docx_path.exists():
-            try:
-                from docx_patcher import patch_docx_with_rewritten_resume
-                doc_path = patch_docx_with_rewritten_resume(
-                    original_docx_path=str(orig_docx_path),
-                    rewritten_resume=refined_resume,
-                    company=company,
-                    role=effective_role,
-                    output_dir=str(target_dir),
-                )
-            except Exception as patch_err:
-                print(f"[Refine] Patch error: {patch_err}, using build_resume_docx")
-                doc_path = build_resume_docx(
-                    resume=refined_resume,
-                    company=company,
-                    role=effective_role,
-                    output_dir=str(target_dir),
-                )
-        else:
-            doc_path = build_resume_docx(
-                resume=refined_resume,
-                company=company,
-                role=effective_role,
-                output_dir=str(target_dir),
-            )
-
-        # 7. Re-generate PDF
-        pdf_path = None
-        try:
-            pdf_path = convert_to_pdf(doc_path)
-        except Exception as pe:
-            print(f"[Refine] PDF error: {pe}")
+        doc_path, pdf_path = _build_into_folder(target_dir, refined_resume, company, effective_role, user_data_dir)
 
         rel_doc = os.path.relpath(doc_path, str(user_output_dir)).replace("\\", "/")
         rel_pdf = os.path.relpath(pdf_path, str(user_output_dir)).replace("\\", "/") if pdf_path else ""
@@ -5502,6 +5521,7 @@ def refine_resume_api():
 
         return jsonify({
             "success": True,
+            "changed": True,
             "message": "Resume refined and documents rebuilt successfully!",
             "change_summary": change_summary,
             "output_file": doc_path,
@@ -5516,6 +5536,57 @@ def refine_resume_api():
         traceback.print_exc()
         return jsonify({"success": False, "error": f"Refinement failed: {str(e)}"}), 500
 
+
+
+def _build_into_folder(target_dir, resume, company, role, user_data_dir):
+    """Build Word + PDF for `resume` and put them directly in target_dir.
+
+    The builders always write to <output_dir>/<company>_<role>/, so they build in a
+    scratch folder and the files are moved here. The application's delivered
+    *Resume*.docx/.pdf files are overwritten too, so every link to them is current.
+    Returns (docx_path, pdf_path or None).
+    """
+    import shutil
+    import tempfile
+    from resume_builder import build_resume_docx, convert_to_pdf
+    target_dir = Path(target_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    orig = Path(user_data_dir) / "master_resume_original.docx" if user_data_dir else None
+    if not (orig and orig.exists()):
+        orig = BASE_DIR / "master_resume_original.docx"
+    with tempfile.TemporaryDirectory() as scratch:
+        built = None
+        if orig.exists():
+            try:
+                from docx_patcher import patch_docx_with_rewritten_resume
+                built = patch_docx_with_rewritten_resume(
+                    original_docx_path=str(orig), rewritten_resume=resume,
+                    company=company, role=role, output_dir=scratch)
+            except Exception as patch_err:
+                print(f"[Refine] Patch error: {patch_err}, using build_resume_docx")
+        if not built:
+            built = build_resume_docx(resume=resume, company=company, role=role, output_dir=scratch)
+        doc_path = target_dir / Path(built).name
+        shutil.copy2(built, doc_path)
+    for existing in target_dir.glob("*Resume*.docx"):
+        if existing.resolve() != doc_path.resolve():
+            try:
+                shutil.copy2(doc_path, existing)
+            except Exception:
+                pass
+    pdf_path = None
+    try:
+        pdf_path = convert_to_pdf(str(doc_path))
+        if pdf_path:
+            for existing in target_dir.glob("*Resume*.pdf"):
+                if existing.resolve() != Path(pdf_path).resolve():
+                    try:
+                        shutil.copy2(pdf_path, existing)
+                    except Exception:
+                        pass
+    except Exception as pe:
+        print(f"[Refine] PDF error: {pe}")
+    return str(doc_path), pdf_path
 
 
 def _rebuild_document_and_pdf(target_dir, updated_resume, company="", role="", user_data_dir=None):
