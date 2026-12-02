@@ -6716,6 +6716,8 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                 return None
 
         # ── Task B: Build DOCX + convert to PDF (local I/O, fast) ──
+        _built = {}  # the Word file, recorded as soon as it exists (PDF may still be running)
+
         def _task_build_docs():
             send_log(7, "Word Document", "Generating Word document...", status="working")
             _doc_path = None
@@ -6760,6 +6762,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                     resume=cleaned_resume, company=company, role=role, output_dir=effective_output,
                 )
 
+            _built["doc"] = _doc_path
             # Save tailored resume JSON alongside .docx
             try:
                 _target_folder = Path(_doc_path).parent
@@ -6819,7 +6822,23 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
             try:
                 doc_path, pdf_path = future_docs.result(timeout=120)
             except Exception as doc_err:
-                print(f"[Pipeline] Doc build error: {doc_err}")
+                print(f"[Pipeline] Doc build error: {type(doc_err).__name__}: {doc_err}")
+                pdf_path = None
+            if not doc_path or not os.path.exists(str(doc_path)):
+                # Word file already written before a slow PDF step? Use it. Otherwise build it
+                # here (a few hundred ms); only a missing Word file stops the run.
+                doc_path = _built.get("doc") if _built.get("doc") and os.path.exists(str(_built.get("doc"))) else None
+                if not doc_path:
+                    try:
+                        doc_path = build_resume_docx(resume=cleaned_resume, company=company, role=role,
+                                                     output_dir=effective_output)
+                    except Exception as _fb_err:
+                        print(f"[Pipeline] Fallback Word build error: {_fb_err}")
+                if doc_path:
+                    send_log(7, "PDF Builder", "Word document is ready. The PDF couldn't be made this time; "
+                             "download the Word file, or use Download PDF from the preview later.", status="warning")
+                else:
+                    raise RuntimeError("The Word document couldn't be built. Please run it again.")
 
             # After score = the same weighted keyword measure, applied to the file the
             # user will upload. No model grades its own work and nothing is estimated.

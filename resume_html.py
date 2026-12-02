@@ -1220,6 +1220,24 @@ import threading
 
 _pdf_render_lock = threading.Lock()
 
+# When headless Chromium fails or hangs (low memory on small hosts), later calls skip it
+# for a while instead of each waiting out the timeout again.
+PDF_TIMEOUT_SECONDS = 25
+PDF_COOLDOWN_SECONDS = 600
+_pdf_unavailable_until = 0.0
+
+
+def pdf_renderer_available() -> bool:
+    import time as _t
+    return _t.time() >= _pdf_unavailable_until
+
+
+def _mark_pdf_renderer_down(reason: str) -> None:
+    global _pdf_unavailable_until
+    import time as _t
+    _pdf_unavailable_until = _t.time() + PDF_COOLDOWN_SECONDS
+    logger.error(f"[HtmlToPdf] PDF renderer unavailable for {PDF_COOLDOWN_SECONDS // 60} min: {reason}")
+
 
 def _playwright_pdf_worker(html_content: str, output_pdf_path: str) -> bool:
     """Worker function executed in a dedicated, isolated thread with a clean asyncio loop."""
@@ -1313,12 +1331,29 @@ def generate_pdf_from_html(
     Applies smart 1-page fit to prevent accidental 1-2 bullet spillovers onto a second page.
     Immediately sanitizes PDF metadata to eliminate Chromium/Skia signatures.
     """
+    if not pdf_renderer_available():
+        return False
     try:
         Path(output_pdf_path).parent.mkdir(parents=True, exist_ok=True)
-        with _pdf_render_lock:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(_playwright_pdf_worker, html_content, output_pdf_path)
-                future.result(timeout=25)
+        if not _pdf_render_lock.acquire(timeout=PDF_TIMEOUT_SECONDS):
+            logger.error("[HtmlToPdf] Another PDF is still rendering; skipped.")
+            return False
+        try:
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(_playwright_pdf_worker, html_content, output_pdf_path)
+            try:
+                future.result(timeout=PDF_TIMEOUT_SECONDS)
+            except concurrent.futures.TimeoutError:
+                _mark_pdf_renderer_down(f"timed out after {PDF_TIMEOUT_SECONDS}s")
+                return False
+            except Exception as e:
+                _mark_pdf_renderer_down(f"{type(e).__name__}: {e}")
+                return False
+            finally:
+                # Never wait for a stuck browser: the caller gets its answer now.
+                executor.shutdown(wait=False)
+        finally:
+            _pdf_render_lock.release()
 
         success = os.path.exists(output_pdf_path) and os.path.getsize(output_pdf_path) > 1000
         if success:
@@ -1329,6 +1364,6 @@ def generate_pdf_from_html(
                 pass
         return success
     except Exception as e:
-        logger.error(f"[HtmlToPdf] Playwright PDF generation failed: {e}")
+        logger.error(f"[HtmlToPdf] Playwright PDF generation failed: {type(e).__name__}: {e}")
         return False
 
