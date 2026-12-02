@@ -22,6 +22,7 @@
 
   <!-- Custom Styles -->
   <link rel="stylesheet" href="/static/style.css?v=17">
+  <link rel="stylesheet" href="/static/outreach.css?v=1">
 
   <script>
     function hidePreviewLoader() {
@@ -116,6 +117,9 @@
         </button>
         <button class="nav-tab" data-tab="history">
           <i class="fa-solid fa-folder-closed"></i> History <span class="tab-badge" id="history-count">…</span>
+        </button>
+        <button class="nav-tab" data-tab="outreach">
+          <i class="fa-solid fa-paper-plane"></i> <span class="nav-tab-label">Outreach</span> <span class="tab-badge hidden" id="outreach-due-count" title="Messages due today">0</span>
         </button>
         <button class="nav-tab" data-tab="setup">
           <i class="fa-solid fa-sliders"></i> <span class="nav-tab-label">Setup</span>
@@ -1166,6 +1170,38 @@
     </section>
 
     <!-- ── TAB 3: PREREQUISITES & SETUP ──────────────────────────────────── -->
+    <section class="tab-content" id="tab-outreach">
+      <div class="section-header-row or-header">
+        <div>
+          <h2>Outreach</h2>
+          <p>Reach the people behind a job you applied for. Pick a job, add who to contact (Apollo CSV or by hand), and review each message before you send it yourself.</p>
+        </div>
+      </div>
+      <div id="or-due" class="or-due hidden" aria-live="polite"></div>
+      <div class="or-layout">
+        <aside class="or-sidebar">
+          <div class="or-card">
+            <label class="form-label" for="or-job-select">Start from a job</label>
+            <select id="or-job-select" class="form-input"><option value="">Loading your history…</option></select>
+            <button type="button" class="btn btn-primary btn-sm or-block" id="or-start-btn">
+              <i class="fa-solid fa-paper-plane"></i> Open outreach
+            </button>
+          </div>
+          <div class="or-card">
+            <div class="or-card-title">Your campaigns</div>
+            <div id="or-campaign-list" class="or-campaign-list"><p class="or-muted">None yet.</p></div>
+          </div>
+        </aside>
+        <div id="or-main" class="or-main">
+          <div class="or-card or-empty">
+            <i class="fa-solid fa-paper-plane"></i>
+            <h3>Pick a job to start</h3>
+            <p>The system already knows that job: what the posting stresses and which of your real bullets prove it. Every message is built from that, and HollaBuddy checks it before you see it.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="tab-content" id="tab-setup">
       <div class="section-header">
         <h2>Prerequisites & Credentials Setup</h2>
@@ -2820,6 +2856,7 @@
   <script type="module" src="/static/antigravity/MainParticlesComponent.js"></script>
 
   <!-- JavaScript Application Bundle -->
-  <script src="/static/app.js?v=17"></script>
+  <script src="/static/app.js?v=18"></script>
+  <script src="/static/outreach.js?v=1"></script>
 </body>
 </html>

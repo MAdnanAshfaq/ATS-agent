@@ -205,6 +205,15 @@ CREATE TABLE IF NOT EXISTS jd_keyword_cache (
     created_at      TIMESTAMP DEFAULT NOW()
 );
 
+-- Cold-outreach campaign per (user, job): contacts, sequences and replies as one JSON document.
+CREATE TABLE IF NOT EXISTS outreach_campaigns (
+    username        VARCHAR(50) REFERENCES users(username) ON DELETE CASCADE,
+    job_key         VARCHAR(120) NOT NULL,
+    data            TEXT NOT NULL DEFAULT '{}',
+    updated_at      TIMESTAMP DEFAULT NOW(),
+    PRIMARY KEY (username, job_key)
+);
+
 CREATE INDEX IF NOT EXISTS idx_job_history_username ON job_history(username);
 CREATE INDEX IF NOT EXISTS idx_job_history_created ON job_history(created_at DESC);
 """

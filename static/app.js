@@ -61,6 +61,8 @@ function switchTab(tabId, updateHash = true) {
   if (targetTab) targetTab.classList.add("active");
   if (targetContent) targetContent.classList.add("active");
 
+  if (tabId === "outreach" && window.Outreach) window.Outreach.refresh();
+
   // Always close Quick Navigator on tab switch & reset accumulator
   if (typeof closeScrollCompass === "function") {
     closeScrollCompass();
@@ -679,7 +681,7 @@ function highlightAndScroll(el, focusEl) {
 }
 
 function initHashSync() {
-  const validTabs = ["new-app", "history", "setup", "resume", "ai-lab"];
+  const validTabs = ["new-app", "history", "outreach", "setup", "resume", "ai-lab"];
   const initialHash = (window.location.hash || "").replace("#", "").trim();
   if (validTabs.includes(initialHash)) {
     switchTab(initialHash, false);
@@ -2049,6 +2051,9 @@ function renderHistoryCards(apps, query = "") {
           ${historyPdfRel ? `<a href="/api/download/${historyPdfRel}" class="history-link-btn" download title="Download as PDF"><i class="fa-solid fa-file-pdf"></i> PDF</a>` : ''}
           <button class="history-link-btn" onclick="generateOrViewHistoryCoverLetter('${escapeHtml(app.company)}', '${escapeHtml(app.role)}', '${escapeHtml(app.relative_file_path)}', '${escapeHtml(jobUrl)}')" title="Create or view the cover letter">
             <i class="fa-solid fa-envelope"></i> Cover letter
+          </button>
+          <button class="history-link-btn" onclick="openOutreachForJob('${escapeHtml(app.log_file_name)}')" title="Reach out to people at this company about the role">
+            <i class="fa-solid fa-paper-plane"></i> Outreach
           </button>
           <button class="history-link-btn" onclick="focusHollaBuddyOnHistory('${escapeHtml(app.company)}', '${escapeHtml(app.role)}', '${escapeHtml(app.relative_file_path)}')" title="Ask questions or adapt achievements from this past application">
             <i class="fa-solid fa-comments"></i> Ask Buddy

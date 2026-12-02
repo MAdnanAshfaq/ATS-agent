@@ -1,6 +1,6 @@
 # Cold Outreach — Implementation Plan
 
-> Status: **Planned** · Owner: core · Builds on: `job_history` runs, HollaBuddy, multi-provider LLM layer
+> Status: **Phase 1 implemented** (see §12) · Owner: core · Builds on: `job_history` runs, HollaBuddy, multi-provider LLM layer
 
 ## 1. Goal
 
@@ -217,6 +217,12 @@ Bounces mark the contact `bounced`, stop its sequence, and count against the sou
 
 ## 4. Data model
 
+> **As built (Phase 1):** one table, `outreach_campaigns (username, job_key, data, updated_at)`, holding each
+> campaign (context, contacts, sequences, replies) as one JSON document; file mode uses
+> `<user_output_dir>/outreach/<job_key>.json`. Per-campaign data is small and always read whole, so this keeps
+> DB and file mode on one code path. The normalised schema below is the target if Phase 3 analytics need SQL
+> queries across campaigns.
+
 Postgres (added to `SCHEMA_SQL` in `db.py`, idempotent `CREATE TABLE IF NOT EXISTS`), with
 JSON-file fallback under `<user_output_dir>/outreach/` to keep file mode working.
 
@@ -384,14 +390,14 @@ Jane (Hiring Manager)…", "HollaBuddy reviewing…".
 
 ### Phase 1 — MVP (manual delivery)
 Value with zero external integrations.
-- [ ] Schema + file-mode store (`outreach_store.py`)
-- [ ] Job Context Pack incl. proof points + req ID (`outreach_context.py`)
-- [ ] Persona derivation
-- [ ] Contacts: manual + CSV (Apollo export) import
-- [ ] Sequence generation + HollaBuddy review-and-fix
-- [ ] Outreach tab UI, history entry point, copy / `mailto:` / LinkedIn note
-- [ ] Manual status tracking ("Sent", "Got a reply" + paste → classify)
-- [ ] Due-today queue (computed from `due_at`)
+- [x] Schema + file-mode store (`outreach_store.py`)
+- [x] Job Context Pack incl. proof points + req ID (`outreach_context.py`)
+- [x] Persona derivation
+- [x] Contacts: manual + CSV (Apollo export) import
+- [x] Sequence generation + HollaBuddy review-and-fix
+- [x] Outreach tab UI, history entry point, copy / `mailto:` / LinkedIn note
+- [x] Manual status tracking ("Sent", "Got a reply" + paste → classify)
+- [x] Due-today queue (computed from `due_at`)
 
 **Exit criteria:** from a history run, a user can produce reviewed, grounded, persona-specific
 sequences for 3 contacts in under 5 minutes and track them to a reply.
@@ -454,3 +460,21 @@ sequences for 3 contacts in under 5 minutes and track them to a reply.
 | Fabricated familiarity or metrics | Mandatory grounding array, review rejects unsourced claims |
 | Contacting the same person repeatedly | Cross-campaign dedupe + warnings, global opt-out list |
 | Secrets leakage | Fernet-encrypted settings, never logged, masked in UI |
+
+---
+
+## 12. Implementation status
+
+Phase 1 is in the codebase:
+
+| Piece | Where |
+|---|---|
+| Storage (DB + file mode, per-campaign lock) | `outreach_store.py`, table in `db.py` |
+| Context pack, personas, Apollo/CSV import | `outreach_context.py` |
+| Sequences, HollaBuddy review-and-fix, scheduling, replies | `outreach_generator.py` |
+| API (`/api/outreach/...`) | `outreach_routes.py`, registered in `app.py` |
+| Outreach tab | `templates/index.html`, `static/outreach.js`, `static/outreach.css` |
+| Entry from History cards | `static/app.js` ("Outreach" button) |
+| Tests | `tests/test_outreach.py` |
+
+Next: Phase 2 (Apollo API search/reveal, SMTP/IMAP delivery, company research hooks).

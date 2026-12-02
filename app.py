@@ -451,6 +451,31 @@ def get_user_settings() -> dict:
     return get_env_vars()  # legacy fallback
 
 
+def _load_current_master_resume() -> dict:
+    """The logged-in user's master resume (DB first, then disk)."""
+    resume = {}
+    if db_layer.is_db_available() and current_user and current_user.is_authenticated:
+        resume = db_layer.db_get_resume(current_user.username) or {}
+    if not resume:
+        from agent import load_base_resume
+        path = get_user_resume_path()
+        if path.exists():
+            resume = load_base_resume(str(path)) or {}
+    return resume
+
+
+# ─── Cold Outreach API (/api/outreach/...) ───────────────────────────────────
+from outreach_routes import create_outreach_blueprint  # noqa: E402
+
+app.register_blueprint(create_outreach_blueprint(
+    login_required=login_required,
+    get_username=lambda: current_user.username,
+    get_output_dir=get_user_output_dir,
+    get_settings=get_user_settings,
+    load_master_resume=_load_current_master_resume,
+))
+
+
 # ─── Auth Routes ─────────────────────────────────────────────────────────────
 
 @app.route("/login", methods=["GET", "POST"])
@@ -2456,7 +2481,7 @@ def download_file(filepath):
     user_resume_path = get_user_resume_path()
     # Guard reserved API endpoints
     first_seg = filepath.split("/")[0].lower()
-    if first_seg in ("health", "settings", "resume", "upload_resume", "delete_resume", "history", "analyze", "open-folder", "cover-letter", "run", "hf-detect", "humanize", "stream", "me", "change_password", "login", "logout", "signup", "console"):
+    if first_seg in ("health", "settings", "resume", "upload_resume", "delete_resume", "history", "analyze", "open-folder", "cover-letter", "run", "hf-detect", "humanize", "stream", "me", "change_password", "login", "logout", "signup", "console", "outreach"):
         return jsonify({"error": "Endpoint not found"}), 404
 
     import urllib.parse
