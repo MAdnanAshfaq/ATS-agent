@@ -27,7 +27,7 @@ from outreach_context import (
     make_contact, parse_contacts_csv,
 )
 from outreach_generator import (
-    allowed_numbers, apply_reply, classify_reply, due_items, edit_step, generate_sequence, mark_step, stats,
+    allowed_numbers, manual_followup_state, record_manual_followup, apply_reply, classify_reply, due_items, edit_step, generate_sequence, mark_step, stats,
 )
 
 CAMPAIGN_STATUSES = ("draft", "active", "replied", "interviewing", "closed")
@@ -36,6 +36,27 @@ MAX_CSV_BYTES = 2 * 1024 * 1024
 
 def _err(message: str, code: int = 400):
     return jsonify({"success": False, "error": message}), code
+
+
+def utc_now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def parse_day(value) -> str:
+    """'2026-12-01' (the day you reached out) -> ISO timestamp at noon UTC; '' clears it."""
+    v = str(value or "").strip()
+    if not v:
+        return ""
+    from datetime import datetime, timezone
+    try:
+        d = datetime.fromisoformat(v[:10])
+    except ValueError:
+        raise ValueError("Use a date like 2026-12-01.")
+    now = datetime.now(timezone.utc)
+    if d.date() > now.date():
+        raise ValueError("That date is in the future.")
+    return min(d.replace(hour=12, tzinfo=timezone.utc), now.replace(microsecond=0)).isoformat()
 
 
 def _summary(c: dict) -> dict:
@@ -121,7 +142,9 @@ def create_outreach_blueprint(
                                [c.get("notes") or "" for c in camp.get("contacts") or []])
 
     def _respond(camp: dict, **extra: Any):
-        return jsonify({"success": True, "campaign": camp, "summary": _summary(camp), **extra})
+        # Follow-up state for people contacted by hand is computed, not stored.
+        view = {**camp, "contacts": [{**c, "followup": manual_followup_state(c)} for c in camp.get("contacts") or []]}
+        return jsonify({"success": True, "campaign": view, "summary": _summary(camp), **extra})
 
     def _guard(fn: Callable) -> Callable:
         def wrapper(*args, **kwargs):
@@ -310,8 +333,11 @@ def create_outreach_blueprint(
             if "tags" in data:
                 added = set(merged["tags"]) - set(c.get("tags") or [])
                 c["tags"] = merged["tags"]
-                if added & {"replied", "not_interested", "call", "referred", "interview", "offer"} \
-                        and c.get("status") in ("new", "active"):
+                if "contacted" in added and not c.get("contacted_at"):
+                    c["contacted_at"] = utc_now_iso()
+                    if c.get("status") == "new":
+                        c["status"] = "active"
+                if added & {"replied", "not_interested", "call", "referred", "interview", "offer"}                         and c.get("status") in ("new", "active"):
                     # They answered (outside the app): no more follow-up reminders.
                     c["status"] = "replied"
                     for st in (c.get("sequence") or {}).get("steps") or []:
@@ -319,6 +345,14 @@ def create_outreach_blueprint(
                             st["status"] = "stopped"
                 if added & {"interview", "offer"} and camp.get("status") in ("draft", "active", "replied"):
                     camp["status"] = "interviewing"
+            if data.get("contacted_at") is not None:
+                # The day they reached out by hand; follow-up reminders count from it.
+                c["contacted_at"] = parse_day(data.get("contacted_at"))
+                if c["contacted_at"]:
+                    from outreach_context import add_tag
+                    add_tag(c, "contacted")
+                    if c.get("status") == "new":
+                        c["status"] = "active"
             if merged["email"] and merged["email"] != old_email:
                 c["email_suggestion"] = None
                 if c.get("status") == "bounced":
@@ -333,6 +367,19 @@ def create_outreach_blueprint(
             if data.get("status") in ("new", "active", "replied", "stopped", "bounced", "opted_out"):
                 c["status"] = data["status"]
             _learn_from(user, out, camp, [c], "Apollo-verified address")
+            store.save_campaign(user, out, camp)
+        return _respond(camp)
+
+    @bp.route("/campaigns/<job_key>/contacts/<contact_id>/followup", methods=["POST"])
+    @_guard
+    def manual_followup(job_key, contact_id):
+        """Follow-ups for people contacted by hand: done | snooze | stop | resume."""
+        data = request.get_json(silent=True) or {}
+        user, out, key, _ = _load(job_key)
+        with store.campaign_lock(user, key):
+            camp = store.get_campaign(user, out, key)
+            c = _contact(camp, contact_id)
+            record_manual_followup(c, str(data.get("action") or ""), data.get("days") or 2)
             store.save_campaign(user, out, camp)
         return _respond(camp)
 

@@ -402,6 +402,62 @@ class TestRoutes(unittest.TestCase):
         self.assertFalse([s for s in ct["sequence"]["steps"] if s["status"] == "draft"])
         self.assertEqual(c.get("/api/outreach/due").get_json()["items"], [])
 
+    def test_followup_reminders_for_people_contacted_by_hand(self):
+        from datetime import datetime, timedelta, timezone
+        from outreach_generator import manual_followup_state, due_items
+        c = self.client
+        key = c.post("/api/outreach/campaigns", json={"job_key": "run_20260101_120000"}).get_json()["campaign"]["job_key"]
+        sam = c.post(f"/api/outreach/campaigns/{key}/contacts", json={
+            "full_name": "Sam Lee", "title": "Engineering Manager", "email": "sam@northwind.com"}).get_json()["campaign"]["contacts"][0]
+        self.assertIsNone(sam["followup"])  # not contacted yet: no reminders
+
+        # Reached out 5 days ago (hiring manager: follow-ups on day 4 and day 10).
+        day = (datetime.now(timezone.utc) - timedelta(days=5)).date().isoformat()
+        r = c.patch(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}", json={"contacted_at": day})
+        ct = r.get_json()["campaign"]["contacts"][0]
+        self.assertIn("contacted", ct["tags"])
+        self.assertEqual(ct["status"], "active")
+        self.assertTrue(ct["followup"]["due"])
+        self.assertEqual((ct["followup"]["step"], ct["followup"]["total"], ct["followup"]["overdue_days"]), (1, 2, 1))
+        items = c.get("/api/outreach/due").get_json()["items"]
+        self.assertEqual([(i["kind"], i["step"]) for i in items], [("manual", 1)])
+
+        # Snooze hides it for now; it's back after the snooze.
+        ct = c.post(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}/followup",
+                    json={"action": "snooze", "days": 2}).get_json()["campaign"]["contacts"][0]
+        self.assertFalse(ct["followup"]["due"])
+        self.assertEqual(c.get("/api/outreach/due").get_json()["items"], [])
+        later = datetime.now(timezone.utc) + timedelta(days=3)
+        self.assertTrue(manual_followup_state(ct, later)["due"])
+
+        # Done: next one is 6 days after this follow-up, then reminders finish.
+        ct = c.post(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}/followup",
+                    json={"action": "done"}).get_json()["campaign"]["contacts"][0]
+        self.assertEqual((ct["followup"]["step"], ct["followup"]["due"]), (2, False))
+        self.assertTrue(manual_followup_state(ct, datetime.now(timezone.utc) + timedelta(days=6, hours=1))["due"])
+        ct = c.post(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}/followup",
+                    json={"action": "done"}).get_json()["campaign"]["contacts"][0]
+        self.assertTrue(ct["followup"]["finished"])
+
+        # A reply or win stops reminders; so does "stop".
+        ct2 = dict(ct, manual_followups=[], tags=["contacted", "replied"])
+        self.assertIsNone(manual_followup_state(ct2))
+        ct3 = dict(ct, manual_followups=[], followups_stopped=True)
+        self.assertIsNone(manual_followup_state(ct3))
+
+        # Future dates are rejected.
+        future = (datetime.now(timezone.utc) + timedelta(days=3)).date().isoformat()
+        r = c.patch(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}", json={"contacted_at": future})
+        self.assertEqual(r.status_code, 400)
+
+    def test_tagging_contacted_starts_the_clock(self):
+        c = self.client
+        key = c.post("/api/outreach/campaigns", json={"job_key": "run_20260101_120000"}).get_json()["campaign"]["job_key"]
+        sam = c.post(f"/api/outreach/campaigns/{key}/contacts", json={"full_name": "Sam Lee"}).get_json()["campaign"]["contacts"][0]
+        ct = c.patch(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}", json={"tags": ["contacted"]}).get_json()["campaign"]["contacts"][0]
+        self.assertTrue(ct["contacted_at"])
+        self.assertEqual((ct["followup"]["step"], ct["followup"]["due"]), (1, False))
+
     def test_bad_keys_and_missing(self):
         self.assertEqual(self.client.post("/api/outreach/campaigns", json={"job_key": "../etc"}).status_code, 400)
         self.assertEqual(self.client.post("/api/outreach/campaigns", json={"job_key": "run_missing"}).status_code, 404)

@@ -465,6 +465,8 @@ def mark_step(contact: dict, step_id: str, action: str) -> dict:
         step["status"], step["sent_at"] = "sent", _iso(_now())
         from outreach_context import add_tag
         add_tag(contact, "contacted")
+        if step["channel"] == "email" and step["step"] == 0:
+            contact["contacted_at"] = step["sent_at"]
         if contact.get("status") == "new":
             contact["status"] = "active"
     elif action == "skip":
@@ -496,13 +498,68 @@ def edit_step(contact: dict, step_id: str, subject: Optional[str], body: Optiona
     return step
 
 
+_ANSWERED_TAGS = {"replied", "not_interested", "call", "referred", "interview", "offer"}
+
+
+def manual_followup_state(contact: dict, now: Optional[datetime] = None) -> Optional[dict]:
+    """Follow-up reminders for someone contacted outside the app's own sequence
+    (tagged Contacted, own email). Same spacing as the generated sequences:
+    e.g. hiring manager: day 4 and day 10 after first contact."""
+    now = now or _now()
+    if contact.get("status") not in ("new", "active") or contact.get("followups_stopped"):
+        return None
+    if set(contact.get("tags") or []) & _ANSWERED_TAGS:
+        return None
+    steps = (contact.get("sequence") or {}).get("steps") or []
+    if any(s["channel"] == "email" and s["status"] == "sent" for s in steps):
+        return None  # the app's sequence schedules these
+    start = _parse(contact.get("contacted_at") or "")
+    if not start:
+        return None
+    days = SEQUENCE_DAYS.get(contact.get("persona") or "", SEQUENCE_DAYS["hiring_manager"])
+    done_list = contact.get("manual_followups") or []
+    done, total = len(done_list), len(days) - 1
+    if done >= total:
+        return {"step": done, "total": total, "finished": True, "due": False, "next_at": ""}
+    last = (_parse(done_list[-1]) or start) if done else start
+    next_at = last + timedelta(days=days[done + 1] - days[done])
+    snooze = _parse(contact.get("followup_snooze_until") or "")
+    if snooze and snooze > next_at:
+        next_at = snooze
+    due = next_at <= now
+    return {"step": done + 1, "total": total, "finished": False, "due": due, "next_at": _iso(next_at),
+            "overdue_days": max(0, (now - next_at).days) if due else 0}
+
+
+def record_manual_followup(contact: dict, action: str, days: int = 2) -> None:
+    """action: done | snooze | stop | resume"""
+    if action == "done":
+        contact.setdefault("manual_followups", []).append(_iso(_now()))
+        contact["followup_snooze_until"] = ""
+    elif action == "snooze":
+        contact["followup_snooze_until"] = _iso(_now() + timedelta(days=max(1, min(int(days or 2), 30))))
+    elif action == "stop":
+        contact["followups_stopped"] = True
+    elif action == "resume":
+        contact["followups_stopped"] = False
+    else:
+        raise ValueError("Unknown follow-up action")
+
+
 def due_items(campaign: dict, now: Optional[datetime] = None) -> list[dict]:
-    """Steps ready to send today across a campaign's contacts."""
+    """Steps ready to send today across a campaign's contacts (app-written sequences
+    and follow-ups for people contacted by hand)."""
     now = now or _now()
     out = []
     for c in campaign.get("contacts") or []:
         if c.get("status") not in ("new", "active"):
             continue
+        manual = manual_followup_state(c, now)
+        if manual and manual["due"]:
+            out.append({"job_key": campaign.get("job_key"), "company": campaign.get("company"),
+                        "role": campaign.get("role"), "contact_id": c["id"], "contact_name": c.get("full_name"),
+                        "persona": c.get("persona"), "step_id": "", "channel": "email", "kind": "manual",
+                        "step": manual["step"], "due_at": manual["next_at"], "overdue_days": manual["overdue_days"]})
         steps = (c.get("sequence") or {}).get("steps") or []
         for s in steps:
             if s["status"] != "draft":
@@ -516,7 +573,7 @@ def due_items(campaign: dict, now: Optional[datetime] = None) -> list[dict]:
                     continue
             out.append({"job_key": campaign.get("job_key"), "company": campaign.get("company"),
                         "role": campaign.get("role"), "contact_id": c["id"], "contact_name": c.get("full_name"),
-                        "persona": c.get("persona"), "step_id": s["id"], "channel": s["channel"],
+                        "persona": c.get("persona"), "step_id": s["id"], "channel": s["channel"], "kind": "sequence",
                         "step": s["step"], "due_at": s["due_at"],
                         "overdue_days": max(0, (now - due).days)})
     return out

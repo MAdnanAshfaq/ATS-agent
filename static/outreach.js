@@ -338,12 +338,21 @@
       </button>`).join("");
   }
 
+  const isFollowup = (i) => i.kind === "manual" || (i.channel === "email" && i.step > 0);
+
   function renderDue(items) {
+    const followups = items.filter(isFollowup);
+    const firsts = items.filter((i) => !isFollowup(i));
     const badge = $("outreach-due-count");
     if (badge) {
       badge.textContent = items.length;
       badge.classList.toggle("hidden", !items.length);
+      badge.classList.toggle("tab-badge-alert", followups.length > 0);
+      badge.title = followups.length
+        ? `${followups.length} follow-up${followups.length === 1 ? "" : "s"} due${firsts.length ? `, ${firsts.length} first message${firsts.length === 1 ? "" : "s"} ready` : ""}`
+        : `${firsts.length} message${firsts.length === 1 ? "" : "s"} ready to send`;
     }
+    notifyOncePerDay(followups);
     const el = $("or-due");
     if (!el) return;
     if (!items.length) {
@@ -352,13 +361,77 @@
       return;
     }
     el.classList.remove("hidden");
-    el.innerHTML = `<div class="or-due-title"><i class="fa-solid fa-clock"></i> Ready to send (${items.length})</div>
-      <div class="or-due-list">${items.slice(0, 12).map((i) => `
-        <button type="button" class="or-due-item" data-action="open-due" data-key="${esc(i.job_key)}" data-contact="${esc(i.contact_id)}">
-          <strong>${esc(i.channel === "linkedin" ? "LinkedIn note" : i.step === 0 ? "Email 1" : `Follow-up ${i.step}`)}</strong>
-          to ${esc(i.contact_name)} <span class="or-muted">· ${esc(i.company)}</span>
-          ${i.overdue_days ? `<span class="or-overdue">${i.overdue_days}d overdue</span>` : ""}
-        </button>`).join("")}</div>`;
+    const item = (i) => {
+      const label = i.channel === "linkedin" ? "LinkedIn note" : i.step === 0 ? "Email 1" : `Follow-up ${i.step}`;
+      const ids = `data-key="${esc(i.job_key)}" data-contact="${esc(i.contact_id)}"`;
+      return `<div class="or-due-row">
+        <button type="button" class="or-due-item" data-action="open-due" ${ids}>
+          <strong>${esc(label)}</strong> to ${esc(i.contact_name)} <span class="or-muted">· ${esc(i.company)}</span>
+          ${i.overdue_days ? `<span class="or-overdue">${i.overdue_days}d overdue</span>` : `<span class="or-due-today">today</span>`}
+        </button>
+        ${i.kind === "manual" ? `<button type="button" class="btn btn-ghost-sm" data-action="due-followup" data-fu="done" ${ids} data-busy-key="fu-${esc(i.contact_id)}" title="You sent the follow-up yourself"><i class="fa-solid fa-check"></i> Done</button>
+          <button type="button" class="btn btn-ghost-sm" data-action="due-followup" data-fu="snooze" ${ids} data-busy-key="fu-${esc(i.contact_id)}" title="Remind me in 2 days">Snooze 2d</button>` : ""}
+      </div>`;
+    };
+    el.innerHTML = `
+      ${followups.length ? `<div class="or-due-title"><i class="fa-solid fa-bell"></i> Follow-ups due (${followups.length})
+          <span class="or-muted or-small">Reply in the same thread: short, with one new point.</span></div>
+        <div class="or-due-list">${followups.slice(0, 12).map(item).join("")}</div>` : ""}
+      ${firsts.length ? `<div class="or-due-title or-due-title-secondary"><i class="fa-solid fa-paper-plane"></i> Ready to send (${firsts.length})</div>
+        <div class="or-due-list">${firsts.slice(0, 12).map(item).join("")}</div>` : ""}`;
+  }
+
+  function notifyOncePerDay(followups) {
+    if (!followups.length) return;
+    const today = new Date().toISOString().slice(0, 10);
+    try {
+      if (localStorage.getItem("or-followup-notified") === today) return;
+      localStorage.setItem("or-followup-notified", today);
+    } catch (_) { /* private mode: notify anyway */ }
+    if (!document.querySelector(".tab-content.active#tab-outreach")) {
+      toast(`${followups.length} outreach follow-up${followups.length === 1 ? " is" : "s are"} due. Open the Outreach tab.`, "info");
+    }
+  }
+
+  function followupBanner(ct) {
+    const fu = ct.followup;
+    const ids = `data-contact="${esc(ct.id)}" data-busy-key="fu-${esc(ct.id)}"`;
+    const contactedRow = ["new", "active"].includes(ct.status) && !(ct.sequence && (ct.sequence.steps || []).some((s) => s.channel === "email" && s.status === "sent"))
+      ? `<label class="or-inline-field">Contacted on
+           <input type="date" class="form-input or-date" data-action="contacted-at" data-contact="${esc(ct.id)}" value="${esc((ct.contacted_at || "").slice(0, 10))}" max="${new Date().toISOString().slice(0, 10)}"></label>` : "";
+    if (fu && fu.due) {
+      return `<div class="or-followup or-followup-due" role="status">
+        <div><i class="fa-solid fa-bell"></i> <strong>Follow-up ${fu.step} of ${fu.total} is due</strong>${fu.overdue_days ? ` <span class="or-overdue">${fu.overdue_days}d overdue</span>` : ""}.
+          Reply in the same thread with one short, new point. ${contactedRow}</div>
+        <div class="or-row-actions">
+          ${ct.email ? `<a class="btn btn-secondary btn-sm" href="https://mail.google.com/mail/#search/${encodeURIComponent(`to:${ct.email}`)}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-google"></i> Find thread in Gmail</a>` : ""}
+          <button type="button" class="btn btn-primary btn-sm" data-action="followup" data-fu="done" ${ids}><i class="fa-solid fa-check"></i> I followed up</button>
+          <button type="button" class="btn btn-ghost-sm" data-action="followup" data-fu="snooze" ${ids}>Snooze 2 days</button>
+          <button type="button" class="btn btn-ghost-sm" data-action="followup" data-fu="stop" ${ids}>Stop reminders</button>
+        </div></div>`;
+    }
+    if (fu && !fu.finished) {
+      return `<div class="or-followup"><i class="fa-regular fa-clock"></i> Follow-up ${fu.step} of ${fu.total} on <strong>${esc(fmtDate(fu.next_at))}</strong>. You'll see it here and on the Outreach tab when it's due. ${contactedRow}
+        <button type="button" class="or-link-btn" data-action="followup" data-fu="stop" ${ids}>Stop reminders</button></div>`;
+    }
+    if (fu && fu.finished) {
+      return `<div class="or-followup"><i class="fa-solid fa-flag-checkered"></i> All follow-ups done. No more reminders for ${esc(ct.first_name || "them")}. ${contactedRow}</div>`;
+    }
+    if (ct.followups_stopped && ct.contacted_at && ["new", "active"].includes(ct.status)) {
+      return `<div class="or-followup">Follow-up reminders are off. ${contactedRow}
+        <button type="button" class="or-link-btn" data-action="followup" data-fu="resume" ${ids}>Turn back on</button></div>`;
+    }
+    // App-written sequence: say when the next follow-up is.
+    const steps = (ct.sequence && ct.sequence.steps) || [];
+    const next = steps.find((s) => s.channel === "email" && s.step > 0 && s.status === "draft" && s.due_at);
+    if (next && ["new", "active"].includes(ct.status)) {
+      const due = new Date(next.due_at) <= new Date();
+      return `<div class="or-followup ${due ? "or-followup-due" : ""}"><i class="fa-${due ? "solid fa-bell" : "regular fa-clock"}"></i> ${due ? `<strong>Follow-up ${next.step} is due now</strong>. It's below, ready to send.` : `Follow-up ${next.step} on <strong>${esc(fmtDate(next.due_at))}</strong>.`}</div>`;
+    }
+    if (contactedRow && ["new", "active"].includes(ct.status)) {
+      return `<div class="or-followup"><span>Reached out yourself? ${contactedRow}</span> <span class="or-muted or-small">Set the day you contacted them and you'll be reminded when to follow up.</span></div>`;
+    }
+    return "";
   }
 
   /* ── Rendering: campaign ──────────────────────────────────────────────── */
@@ -513,6 +586,8 @@
             ${(ct.tags || []).length
               ? (ct.tags || []).map((t) => `<span class="or-chip ${CONVERTED.includes(t) ? "or-chip-converted" : "or-chip-tag"}">${esc(tagLabel(t))}</span>`).join("")
               : `<span class="or-chip or-chip-${esc(ct.status)}">${esc(CONTACT_STATUS[ct.status] || ct.status)}</span>`}
+            ${(ct.followup && ct.followup.due) || steps.some((s) => s.channel === "email" && s.step > 0 && s.status === "draft" && s.due_at && new Date(s.due_at) <= new Date() && ["new", "active"].includes(ct.status))
+              ? `<span class="or-chip or-chip-warn"><i class="fa-solid fa-bell"></i>&nbsp;Follow-up due</span>` : ""}
             ${seq ? `<span class="or-muted or-small">${sentCount}/${steps.length} sent</span>` : ""}
             <i class="fa-solid fa-chevron-down or-caret"></i>
           </div>
@@ -541,6 +616,7 @@
           ${!ct.email ? `<div class="or-hint">No email yet. Paste it from Apollo, click Guess, or just use the LinkedIn note below.</div>` : ""}
           ${emailWarn && ct.email_status !== "bounced" ? `<div class="or-hint or-hint-warn">This email isn't verified. Guessed addresses often bounce, and bounces hurt your inbox's reputation. Send to one person first and see if it bounces.</div>` : ""}
 
+          ${followupBanner(ct)}
           ${renderNotesAndTags(ct)}
 
           <div class="or-small or-muted or-section-label">Messages <span>(optional: write your own and just tag the outcome, or let HollaBuddy draft them)</span></div>
@@ -727,7 +803,7 @@
     const action = el.dataset.action;
     const contactId = el.dataset.contact;
     const stepId = el.dataset.step;
-    if (["campaign-status", "applied-at", "contact-persona", "import-csv", "company-domain"].includes(action)) return; // change events
+    if (["campaign-status", "applied-at", "contact-persona", "import-csv", "company-domain", "contacted-at"].includes(action)) return; // change events
 
     switch (action) {
       case "open-campaign":
@@ -890,6 +966,17 @@
         const status = document.querySelector(`[data-email-status="${CSS.escape(contactId)}"]`).value;
         return run(`email-${contactId}`, async () => saveEmail(contactId, email, status));
       }
+      case "followup":
+        return run(`fu-${contactId}`, async () => {
+          applyResponse(await api(`${campaignPath()}/contacts/${contactId}/followup`, { method: "POST", body: { action: el.dataset.fu, days: 2 } }));
+          toast({ done: "Logged. The next reminder is scheduled.", snooze: "Snoozed for 2 days.", stop: "No more reminders for this person.", resume: "Reminders are back on." }[el.dataset.fu], "success");
+        });
+      case "due-followup":
+        return run(`fu-${contactId}`, async () => {
+          const data = await api(`/campaigns/${encodeURIComponent(el.dataset.key)}/contacts/${contactId}/followup`, { method: "POST", body: { action: el.dataset.fu, days: 2 } });
+          if (state.current && state.current.job_key === el.dataset.key) applyResponse(data); else { upsertSummary(data.summary); loadDue(); }
+          toast(el.dataset.fu === "done" ? "Logged. The next reminder is scheduled." : "Snoozed for 2 days.", "success");
+        });
       case "save-notes":
         return run(`notes-${contactId}`, async () => {
           const box = document.querySelector(`[data-notes-input="${CSS.escape(contactId)}"]`);
@@ -949,6 +1036,12 @@
       return run("domain", async () => {
         applyResponse(await api(campaignPath(), { method: "PATCH", body: { company_domain: el.value.trim() } }));
         toast("Domain saved.", "success");
+      });
+    }
+    if (action === "contacted-at") {
+      return run(`contacted-${el.dataset.contact}`, async () => {
+        applyResponse(await api(`${campaignPath()}/contacts/${el.dataset.contact}`, { method: "PATCH", body: { contacted_at: el.value } }));
+        toast("Saved. Follow-up reminders count from that day.", "success");
       });
     }
     if (action === "contact-persona") {
@@ -1047,5 +1140,8 @@
     // Due badge on load; history may still be loading, so fill the job picker again shortly.
     loadDue();
     setTimeout(populateJobSelect, 2500);
+    // Keep the tab badge current while the app stays open.
+    setInterval(() => { if (document.visibilityState === "visible") loadDue(); }, 10 * 60 * 1000);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") loadDue(); });
   });
 })();
