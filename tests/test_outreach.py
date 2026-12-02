@@ -7,6 +7,7 @@ import _isolation  # noqa: F401
 import json
 import shutil
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +15,8 @@ from unittest.mock import patch
 
 from flask import Flask
 
+import email_finder as ef
+import gemini_client as gc
 import outreach_context as oc
 import outreach_generator as og
 import outreach_store as store
@@ -192,6 +195,61 @@ class TestScheduleAndReplies(unittest.TestCase):
         self.assertTrue(og.due_items(camp))
 
 
+class TestEmailFinder(unittest.TestCase):
+    def test_candidates_and_detection(self):
+        c = ef.candidates("Dr. Jamie A. Rivera", "https://www.Northwind.com/careers")
+        self.assertEqual(c[0]["email"], "jamie.rivera@northwind.com")
+        self.assertEqual(ef.detect_pattern("jrivera@northwind.com", "Jamie Rivera"), "flast")
+        self.assertEqual(ef.name_parts("José Núñez")["last"], "nunez")
+        self.assertEqual(ef.candidates("Jamie", "northwind.com")[0]["email"], "jamie@northwind.com")
+
+    def test_learn_and_bounce(self):
+        patterns = {}
+        self.assertEqual(ef.learn(patterns, "sam.lee@northwind.com", "Sam Lee", "Apollo"), "first.last")
+        self.assertIsNone(ef.learn(patterns, "sam@gmail.com", "Sam Lee", "Apollo"))
+        known = patterns["northwind.com"]
+        self.assertEqual(ef.candidates("Jamie Rivera", "northwind.com", known)[0]["pattern"], "first.last")
+        # A proven format is not dropped when one person bounces.
+        ef.mark_failed(patterns, "jamie.rivera@northwind.com", "Jamie Rivera")
+        self.assertEqual(patterns["northwind.com"]["pattern"], "first.last")
+        # An unproven guess that bounced is never suggested first again.
+        p2 = {}
+        ef.mark_failed(p2, "jamie.rivera@acme.io", "Jamie Rivera")
+        self.assertNotEqual(ef.candidates("Jamie Rivera", "acme.io", p2["acme.io"])[0]["pattern"], "first.last")
+
+    def test_bad_domain(self):
+        self.assertEqual(ef.normalize_domain("not a domain"), "")
+        self.assertFalse(ef.domain_accepts_mail("not a domain"))
+
+
+class TestKeyIsolation(unittest.TestCase):
+    def setUp(self):
+        self.settings = {"LLM_KEYS": [{"provider": "gemini", "key": f"AIzaKEY{i}xxxxxxxx"} for i in range(3)]}
+        gc._KEY_LAST_USED.clear()
+        gc._KEY_COOLDOWNS.clear()
+
+    def tearDown(self):
+        gc.clear_thread_gemini_keys()
+        gc._KEY_LAST_USED.clear()
+
+    def test_outreach_avoids_keys_busy_elsewhere(self):
+        entries = gc._llm.extract_llm_entries(self.settings)
+        self.assertEqual(len(entries), 3)
+        k0, k1, k2 = [e["key"] for e in entries]
+        gc._KEY_LAST_USED[k0] = (time.time(), "app")       # resume pipeline busy on key 0
+        gc._KEY_LAST_USED[k2] = (time.time() - 60, "outreach")
+        info = gc.pin_thread_for_feature(self.settings, owner="outreach")
+        self.assertEqual(info, {"free": 2, "busy": 1, "total": 3})
+        order = [e["key"] for e in gc._THREAD_LOCAL.llm_entries]
+        self.assertEqual(order, [k1, k2, k0])                # unused first, busy one last
+        gc.pin_thread_for_feature(self.settings, owner="outreach", offset=1)
+        self.assertEqual(gc._THREAD_LOCAL.llm_entries[0]["key"], k2)  # parallel worker starts elsewhere
+        gc.get_gemini_client()
+        self.assertEqual(gc._KEY_LAST_USED[k2][1], "outreach")
+        gc.set_thread_llm_from_settings(self.settings)       # another feature re-pins: tag resets
+        self.assertEqual(gc._THREAD_LOCAL.llm_owner, "app")
+
+
 class TestRoutes(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="outreach_test_"))
@@ -254,10 +312,48 @@ class TestRoutes(unittest.TestCase):
         r = c.get("/api/outreach/campaigns")
         self.assertEqual(len(r.get_json()["campaigns"]), 2)
 
+    def test_write_all_guess_and_bounce_flow(self):
+        c = self.client
+        key = c.post("/api/outreach/campaigns", json={"job_key": "run_20260101_120000"}).get_json()["campaign"]["job_key"]
+        c.post(f"/api/outreach/campaigns/{key}/contacts/import", json={"csv": APOLLO_CSV})
+        r = c.post(f"/api/outreach/campaigns/{key}/contacts", json={"full_name": "Pat Kim", "title": "Data Engineer"})
+        camp = r.get_json()["campaign"]
+        self.assertEqual(camp["context"]["company_domain"], "northwind.com")   # learned from the CSV emails
+        pat = camp["contacts"][-1]
+
+        r = c.post(f"/api/outreach/campaigns/{key}/generate-all", json={})
+        body = r.get_json()
+        self.assertEqual(body["written"], 3)
+        self.assertTrue(all(x["sequence"] for x in body["campaign"]["contacts"]))
+        self.assertEqual(c.post(f"/api/outreach/campaigns/{key}/generate-all", json={}).status_code, 400)
+
+        with patch.object(ef, "domain_accepts_mail", return_value=True):
+            g = c.post(f"/api/outreach/campaigns/{key}/email-guess", json={"contact_id": pat["id"]}).get_json()
+        self.assertEqual(g["known_pattern"], "first")  # jamie@ (verified) taught the format
+        self.assertEqual(g["candidates"][0]["email"], "pat@northwind.com")
+
+        r = c.patch(f"/api/outreach/campaigns/{key}/contacts/{pat['id']}",
+                    json={"email": "pat.kim@northwind.com", "email_status": "guessed"})
+        pat = r.get_json()["campaign"]["contacts"][-1]
+        first = pat["sequence"]["steps"][0]
+        c.patch(f"/api/outreach/campaigns/{key}/contacts/{pat['id']}/steps/{first['id']}", json={"action": "sent"})
+        r = c.post(f"/api/outreach/campaigns/{key}/contacts/{pat['id']}/replies",
+                   json={"text": "Delivery Status Notification (Failure): address not found"})
+        pat = r.get_json()["campaign"]["contacts"][-1]
+        self.assertEqual(pat["status"], "bounced")
+        self.assertEqual(pat["email_suggestion"]["email"], "pat@northwind.com")
+
+        r = c.patch(f"/api/outreach/campaigns/{key}/contacts/{pat['id']}",
+                    json={"email": "pat@northwind.com", "email_status": "guessed"})
+        pat = r.get_json()["campaign"]["contacts"][-1]
+        self.assertEqual(pat["status"], "new")
+        self.assertEqual(pat["sequence"]["steps"][0]["status"], "draft")   # starts over for the new address
+
     def test_bad_keys_and_missing(self):
         self.assertEqual(self.client.post("/api/outreach/campaigns", json={"job_key": "../etc"}).status_code, 400)
         self.assertEqual(self.client.post("/api/outreach/campaigns", json={"job_key": "run_missing"}).status_code, 404)
         self.assertEqual(self.client.get("/api/outreach/campaigns/run_missing").status_code, 404)
+        self.assertEqual(self.client.get("/api/outreach/campaigns/_email_patterns").status_code, 400)
 
 
 if __name__ == "__main__":

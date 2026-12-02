@@ -38,12 +38,13 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def normalize_job_key(value: str) -> str:
-    """Accept a run_id or a log file name ("run_123.json") and return a safe key."""
+def normalize_job_key(value: str, allow_meta: bool = False) -> str:
+    """Accept a run_id or a log file name ("run_123.json") and return a safe key.
+    Keys starting with "_" are reserved for per-user metadata documents."""
     key = (value or "").strip()
     if key.lower().endswith(".json"):
         key = key[:-5]
-    if not _JOB_KEY_RE.match(key):
+    if not _JOB_KEY_RE.match(key) or (key.startswith("_") and not allow_meta):
         raise ValueError("Invalid job key")
     return key
 
@@ -105,8 +106,8 @@ def _campaign_dir(output_dir: Path) -> Path:
     return d
 
 
-def get_campaign(username: str, output_dir: Path, job_key: str) -> Optional[dict]:
-    job_key = normalize_job_key(job_key)
+def get_campaign(username: str, output_dir: Path, job_key: str, _meta: bool = False) -> Optional[dict]:
+    job_key = normalize_job_key(job_key, allow_meta=_meta)
     if db_layer.is_db_available():
         conn = db_layer.get_conn()
         if conn:
@@ -137,8 +138,8 @@ def get_campaign(username: str, output_dir: Path, job_key: str) -> Optional[dict
         return None
 
 
-def save_campaign(username: str, output_dir: Path, campaign: dict) -> bool:
-    job_key = normalize_job_key(campaign.get("job_key", ""))
+def save_campaign(username: str, output_dir: Path, campaign: dict, _meta: bool = False) -> bool:
+    job_key = normalize_job_key(campaign.get("job_key", ""), allow_meta=_meta)
     campaign["updated_at"] = now_iso()
     payload = json.dumps(campaign, ensure_ascii=False)
     if db_layer.is_db_available():
@@ -187,9 +188,11 @@ def list_campaigns(username: str, output_dir: Path) -> list[dict]:
                 out = []
                 for (data,) in rows:
                     try:
-                        out.append(json.loads(data))
+                        doc = json.loads(data)
                     except Exception:
                         continue
+                    if not str(doc.get("job_key", "")).startswith("_"):
+                        out.append(doc)
                 return out
             except Exception as e:  # pragma: no cover
                 is_bad = True
@@ -200,6 +203,8 @@ def list_campaigns(username: str, output_dir: Path) -> list[dict]:
 
     out = []
     for p in _campaign_dir(output_dir).glob("*.json"):
+        if p.name.startswith("_"):
+            continue
         try:
             with open(p, "r", encoding="utf-8") as f:
                 out.append(json.load(f))
@@ -245,3 +250,22 @@ def opted_out_emails(username: str, output_dir: Path) -> set[str]:
             if contact.get("status") == "opted_out" and contact.get("email"):
                 out.add(contact["email"].strip().lower())
     return out
+
+
+# ── Per-user metadata (e.g. learned email patterns per company domain) ────────
+
+_META_LOCK = threading.Lock()
+
+
+def get_email_patterns(username: str, output_dir: Path) -> dict:
+    doc = get_campaign(username, output_dir, "_email_patterns", _meta=True) or {}
+    return doc.get("domains") or {}
+
+
+@contextmanager
+def email_patterns(username: str, output_dir: Path) -> Iterator[dict]:
+    """Read-modify-write the user's learned email patterns."""
+    with _META_LOCK:
+        patterns = get_email_patterns(username, output_dir)
+        yield patterns
+        save_campaign(username, output_dir, {"job_key": "_email_patterns", "domains": patterns}, _meta=True)

@@ -182,8 +182,10 @@ def check_step(step: dict, persona: str, allowed: set[str], banned: list[str]) -
     else:
         idx = step.get("step", 0)
         limit = FIRST_EMAIL_MAX_WORDS.get(persona, 120) if idx == 0 else FOLLOWUP_MAX_WORDS[min(idx, 2)]
-        wc = _word_count(body)
-        if wc > limit:
+        wc = _word_count(body.replace(OPT_OUT_LINE, ""))  # the required opt-out line is free
+        if wc > limit * 1.25:
+            issues.append(f"{wc} words, far over {limit}; cut it down.")
+        elif wc > limit:
             issues.append(f"{wc} words; keep it under {limit} so it gets read.")
         if idx == 0 and not (step.get("subject") or "").strip():
             issues.append("Missing subject line.")
@@ -286,7 +288,7 @@ Return JSON:
   "linkedin_note": "...",
   "grounding": [{{"claim": "short claim made", "source": "proof N | posting"}}]
 }}"""
-    result = _llm_json(prompt, "Outreach Writer", temperature=0.55, max_tokens=3000)
+    result = _llm_json(prompt, "Outreach Writer", temperature=0.55, max_tokens=1800)
     if isinstance(result, dict) and isinstance(result.get("emails"), list) and len(result["emails"]) >= 3:
         result["source"] = "llm"
         return result
@@ -338,7 +340,7 @@ Return JSON: {{"fixed": [{{"id": "...", "subject": "...", "body": "..."}}]}}
 
 MESSAGES:
 {json.dumps(payload, ensure_ascii=False, indent=1)}"""
-    result = _llm_json(prompt, "HollaBuddy Outreach Review", temperature=0.3, max_tokens=3000)
+    result = _llm_json(prompt, "HollaBuddy Outreach Review", temperature=0.3, max_tokens=1600)
     out = {}
     if isinstance(result, dict):
         for item in result.get("fixed") or []:
@@ -353,8 +355,10 @@ def review_steps(steps: list[dict], campaign: dict, persona: str, allowed: set[s
     reviewable = [s for s in steps if s["status"] == "draft"]
     before = {s["id"]: check_step(s, persona, allowed, banned) for s in reviewable}
     changes: list[str] = []
-    if use_llm and any(before.values()):
-        fixes = _fix_with_llm(reviewable, before, campaign)
+    # Only hard problems cost a model call; a slightly long email is just reported.
+    hard = {k: [p for p in v if not p.endswith("so it gets read.")] for k, v in before.items()}
+    if use_llm and any(hard.values()):
+        fixes = _fix_with_llm(reviewable, hard, campaign)
         for s in reviewable:
             fx = fixes.get(s["id"])
             if not fx:
@@ -365,7 +369,7 @@ def review_steps(steps: list[dict], campaign: dict, persona: str, allowed: set[s
             # Keep the fix only if it is no worse than what we had.
             if len(check_step(candidate, persona, allowed, banned)) <= len(before[s["id"]]):
                 label = "LinkedIn note" if s["channel"] == "linkedin" else f"Email {s['step'] + 1}"
-                changes.append(f"{label}: fixed " + "; ".join(p.rstrip('.') for p in before[s["id"]])[:300])
+                changes.append(f"{label}: fixed " + "; ".join(p.rstrip('.') for p in hard[s["id"]])[:300])
                 s["body"], s["subject"] = candidate["body"], candidate["subject"]
         subject0 = next((s["subject"] for s in steps if s["channel"] == "email" and s["step"] == 0), "")
         for s in steps:
@@ -530,6 +534,10 @@ def classify_reply(text: str, campaign: dict, contact: dict, candidate: dict, us
     """Classify a reply and draft the candidate's answer."""
     text = (text or "").strip()[:6000]
     result = None
+    # Bounces, out-of-office and unsubscribe need no model and no drafted answer.
+    rule = _classify_reply_rules(text)
+    if rule in ("bounce", "auto_reply", "opt_out"):
+        use_llm = False
     if use_llm and text:
         from system_knowledge import brief as _brief
         prompt = _brief("HollaBuddy, handling a reply to the candidate's outreach") + f"""
@@ -552,7 +560,7 @@ Return JSON:
 Classes: interested = wants to talk/move forward; referral = will refer or forwarded; redirect = names someone else
 to contact; not_now = maybe later; not_interested = no; opt_out = asks not to be contacted; auto_reply = out of office;
 bounce = delivery failure."""
-        result = _llm_json(prompt, "Reply Classifier", temperature=0.3, max_tokens=1500)
+        result = _llm_json(prompt, "Reply Classifier", temperature=0.3, max_tokens=900)
     if not isinstance(result, dict) or result.get("classification") not in REPLY_CLASSES:
         cls = _classify_reply_rules(text)
         result = {"classification": cls, "summary": "", "suggested_response": "",

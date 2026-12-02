@@ -302,7 +302,7 @@ JOB DESCRIPTION:
 
 CANDIDATE'S TAILORED BULLETS:
 {numbered or "(none)"}"""
-        result = _llm_json(prompt, "Context")
+        result = _llm_json(prompt, "Context", max_tokens=1200)
 
     if isinstance(result, dict) and isinstance(result.get("top_requirements"), list):
         reqs, used = [], set()

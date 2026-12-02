@@ -93,6 +93,14 @@
     return step.step === 0 ? "Email 1" : `Follow-up ${step.step}`;
   }
 
+  function searchLinks(company, titles) {
+    const t = (titles || []).slice(0, 3);
+    const orTitles = t.map((x) => `"${x}"`).join(" OR ");
+    const google = `https://www.google.com/search?q=${encodeURIComponent(`site:linkedin.com/in (${orTitles}) "${company}"`)}`;
+    const linkedin = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${t[0] || ""} ${company}`.trim())}`;
+    return { google, linkedin };
+  }
+
   function fullBody(step) {
     return step.signature ? `${step.body}\n\n${step.signature}` : step.body;
   }
@@ -303,7 +311,15 @@
             </div>
             <div class="or-persona-titles">${(p.titles || []).map((t) => `<span class="or-chip">${esc(t)}</span>`).join("")}</div>
             <div class="or-muted or-small">${esc(p.why || "")}</div>
+            <div class="or-persona-links">${(() => { const l = searchLinks(c.company, p.titles); return `
+              <a href="${esc(l.google)}" target="_blank" rel="noopener noreferrer" title="Google search of LinkedIn profiles"><i class="fa-brands fa-google"></i> Find on Google</a>
+              <a href="${esc(l.linkedin)}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-linkedin"></i> LinkedIn</a>
+              <a href="https://app.apollo.io/#/people" target="_blank" rel="noopener noreferrer" title="Paste the copied titles into Apollo's Job Titles filter"><i class="fa-solid fa-magnifying-glass"></i> Apollo</a>`; })()}
+            </div>
           </div>`).join("")}</div>
+        <label class="or-field or-domain-field"><span>Company email domain (for guessing emails)</span>
+          <input class="form-input" data-action="company-domain" value="${esc(ctx.company_domain || "")}" placeholder="e.g. ${esc((c.company || "company").toLowerCase().replace(/[^a-z0-9]/g, ""))}.com" maxlength="100">
+        </label>
       </div>
 
       <div class="or-card">
@@ -314,14 +330,16 @@
               <i class="fa-solid fa-file-csv"></i> Import Apollo CSV
               <input type="file" accept=".csv,text/csv" data-action="import-csv" hidden>
             </label>
-            <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-add"><i class="fa-solid fa-user-plus"></i> Add person</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-add"><i class="fa-solid fa-user-plus"></i> Add people</button>
+            ${(() => { const n = contacts.filter((x) => !x.sequence && ["new", "active"].includes(x.status)).length;
+              return n ? `<button type="button" class="btn btn-primary btn-sm" data-action="generate-all" data-busy-key="generate-all"><i class="fa-solid fa-wand-magic-sparkles"></i> Write for ${n === 1 ? "1 person" : `all ${n}`}</button>` : ""; })()}
           </div>
         </div>
         <form class="or-add hidden" id="or-add-form" autocomplete="off">
           <div class="or-grid">
             <label class="or-field"><span>Name *</span><input class="form-input" name="full_name" required maxlength="120"></label>
             <label class="or-field"><span>Title</span><input class="form-input" name="title" maxlength="160" placeholder="e.g. Engineering Manager"></label>
-            <label class="or-field"><span>Email</span><input class="form-input" name="email" type="email" maxlength="200"></label>
+            <label class="or-field"><span>Email <button type="button" class="or-link-btn" data-action="guess-form-email">Guess it</button></span><input class="form-input" name="email" type="email" maxlength="200"></label>
             <label class="or-field"><span>Email status</span>
               <select class="form-input" name="email_status">
                 <option value="verified">Verified</option><option value="guessed">Guessed</option>
@@ -334,8 +352,15 @@
                 ${Object.entries(PERSONA_LABELS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}
               </select></label>
           </div>
+          <div class="or-guesses" id="or-form-guesses"></div>
           <div class="or-row-actions"><button type="submit" class="btn btn-primary btn-sm" data-busy-key="add">Add</button>
             <button type="button" class="btn btn-ghost-sm" data-action="toggle-add">Cancel</button></div>
+          <details class="or-paste">
+            <summary>Or paste several at once</summary>
+            <textarea class="form-input" id="or-paste-list" rows="4" placeholder="One person per line: Name, Title, email&#10;Jamie Rivera, Engineering Manager, jamie@northwind.com&#10;Sam Lee, Technical Recruiter"></textarea>
+            <label class="or-check"><input type="checkbox" id="or-paste-verified" checked> These emails are verified in Apollo</label>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="paste-list" data-busy-key="paste-list"><i class="fa-solid fa-paste"></i> Add these people</button>
+          </details>
         </form>
         ${contacts.length ? contacts.map(renderContact).join("") : `<p class="or-muted">No one yet.</p>`}
       </div>
@@ -369,16 +394,27 @@
         </div>
         ${open ? `<div class="or-contact-body">
           <div class="or-contact-info">
-            ${ct.email ? `<span><i class="fa-regular fa-envelope"></i> ${esc(ct.email)}</span>
-              <span class="or-chip ${emailWarn ? "or-chip-warn" : "or-chip-ok"}">${esc(EMAIL_STATUS[ct.email_status] || ct.email_status)}</span>`
-              : `<span class="or-muted">No email. Use the LinkedIn note, or find their email in Apollo.</span>`}
+            <span class="or-email-edit">
+              <input class="form-input" type="email" data-email-input="${esc(ct.id)}" value="${esc(ct.email)}" placeholder="Paste email from Apollo" maxlength="200">
+              <select class="form-input or-inline-select" data-email-status="${esc(ct.id)}">
+                ${["verified", "guessed", "unknown"].map((k) => `<option value="${k}" ${ct.email_status === k ? "selected" : ""}>${esc(EMAIL_STATUS[k])}</option>`).join("")}
+                ${ct.email_status === "bounced" ? `<option value="bounced" selected>Bounced</option>` : ""}
+              </select>
+              <button type="button" class="btn btn-ghost-sm" data-action="save-email" data-contact="${esc(ct.id)}" data-busy-key="email-${esc(ct.id)}">Save</button>
+              <button type="button" class="or-link-btn" data-action="guess-contact-email" data-contact="${esc(ct.id)}">Guess</button>
+            </span>
             ${ct.linkedin_url ? `<a href="${esc(ct.linkedin_url)}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-linkedin"></i> Profile</a>` : ""}
             <select class="form-input or-inline-select" data-action="contact-persona" data-contact="${esc(ct.id)}" title="Who they are">
               ${Object.entries(PERSONA_LABELS).map(([k, v]) => `<option value="${k}" ${ct.persona === k ? "selected" : ""}>${v}</option>`).join("")}
             </select>
             <button type="button" class="btn-icon-subtle or-danger-text" data-action="delete-contact" data-contact="${esc(ct.id)}" title="Remove"><i class="fa-solid fa-trash"></i></button>
           </div>
-          ${emailWarn && ct.email_status !== "bounced" ? `<div class="or-hint or-hint-warn">This email isn't verified. Guessed addresses often bounce, and bounces hurt your inbox's reputation.</div>` : ""}
+          <div class="or-guesses" id="or-guesses-${esc(ct.id)}"></div>
+          ${ct.email_suggestion ? `<div class="or-hint or-hint-warn">That address bounced. Next most likely:
+            <button type="button" class="or-guess" data-action="use-guess" data-contact="${esc(ct.id)}" data-email="${esc(ct.email_suggestion.email)}">${esc(ct.email_suggestion.email)}</button>
+            The emails will start over for the new address.</div>` : ""}
+          ${!ct.email ? `<div class="or-hint">No email yet. Paste it from Apollo, click Guess, or just use the LinkedIn note below.</div>` : ""}
+          ${emailWarn && ct.email_status !== "bounced" ? `<div class="or-hint or-hint-warn">This email isn't verified. Guessed addresses often bounce, and bounces hurt your inbox's reputation. Send to one person first and see if it bounces.</div>` : ""}
 
           <div class="or-generate">
             <input class="form-input" placeholder="Optional: anything to steer the messages (e.g. mention I'm relocating to Austin)" data-instruction="${esc(ct.id)}" maxlength="500" value="${esc((seq && seq.instruction) || "")}">
@@ -500,13 +536,48 @@
     state.current = data.campaign;
   }
 
+  async function saveEmail(contactId, email, status) {
+    const data = await api(`${campaignPath()}/contacts/${contactId}`, {
+      method: "PATCH", body: { email, email_status: email ? status : "unknown" },
+    });
+    applyResponse(data);
+    toast(email ? "Email saved." : "Email cleared.", "success");
+  }
+
+  async function showGuesses(box, body, onPick) {
+    if (!box) return;
+    if (body.full_name !== undefined && !body.full_name) throw new Error("Enter the person's name first.");
+    box.innerHTML = `<span class="or-muted"><i class="fa-solid fa-spinner fa-spin"></i> Working out their email…</span>`;
+    const data = await api(`${campaignPath()}/email-guess`, { method: "POST", body });
+    if (data.needs_domain) {
+      box.innerHTML = `<span class="or-muted">Add the company's email domain under "Who to contact" first (e.g. northwind.com).</span>`;
+      document.querySelector("[data-action='company-domain']")?.focus();
+      return;
+    }
+    if (!data.candidates.length) {
+      box.innerHTML = `<span class="or-muted">Couldn't build an address from that name.</span>`;
+      return;
+    }
+    const mx = data.mx === false ? `<div class="or-hint or-hint-warn">${esc(data.domain)} doesn't seem to receive email. Check the domain.</div>` : "";
+    box.innerHTML = `${mx}<div class="or-small or-muted">Pick one. ${data.known_pattern ? "The first follows a format confirmed at this company." : "Unconfirmed formats: send to one person first and watch for a bounce."}</div>
+      <div class="or-guess-list">${data.candidates.map((g, i) => `
+        <button type="button" class="or-guess" data-pick="${i}" title="${esc(g.why)}">${esc(g.email)}<span>${esc(g.why)}</span></button>`).join("")}</div>`;
+    box.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const g = data.candidates[Number(b.dataset.pick)];
+      box.innerHTML = "";
+      Promise.resolve(onPick(g.email)).catch((err) => toast(err.message, "error"));
+    }));
+  }
+
   async function onClick(e) {
     const el = e.target.closest("[data-action]");
     if (!el || !$("tab-outreach").contains(el)) return;
     const action = el.dataset.action;
     const contactId = el.dataset.contact;
     const stepId = el.dataset.step;
-    if (["campaign-status", "applied-at", "contact-persona", "import-csv"].includes(action)) return; // change events
+    if (["campaign-status", "applied-at", "contact-persona", "import-csv", "company-domain"].includes(action)) return; // change events
 
     switch (action) {
       case "open-campaign":
@@ -601,6 +672,52 @@
           toast("Added. Write their messages when you're ready.", "success");
         });
       }
+      case "generate-all":
+        return run("generate-all", async () => {
+          el.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Writing and reviewing…`;
+          const data = await api(`${campaignPath()}/generate-all`, { method: "POST", body: {} });
+          (data.campaign.contacts || []).forEach((x) => { if (x.sequence) state.openContacts.add(x.id); });
+          applyResponse(data);
+          toast(`Wrote messages for ${data.written} ${data.written === 1 ? "person" : "people"}.`, "success");
+          (data.skipped || []).forEach((m) => toast(m, "warning"));
+        });
+      case "guess-form-email": {
+        e.preventDefault();
+        const form = $("or-add-form");
+        const name = form.elements.full_name.value.trim();
+        return run("guess-form", async () => showGuesses($("or-form-guesses"), { full_name: name }, (email) => {
+          form.elements.email.value = email;
+          form.elements.email_status.value = "guessed";
+        }));
+      }
+      case "guess-contact-email":
+        return run(`guess-${contactId}`, async () => showGuesses($(`or-guesses-${contactId}`), { contact_id: contactId },
+          (email) => saveEmail(contactId, email, "guessed")));
+      case "use-guess":
+        return run(`email-${contactId}`, async () => saveEmail(contactId, el.dataset.email, "guessed"));
+      case "save-email": {
+        const email = document.querySelector(`[data-email-input="${CSS.escape(contactId)}"]`).value.trim();
+        const status = document.querySelector(`[data-email-status="${CSS.escape(contactId)}"]`).value;
+        return run(`email-${contactId}`, async () => saveEmail(contactId, email, status));
+      }
+      case "paste-list":
+        return run("paste-list", async () => {
+          const lines = ($("or-paste-list").value || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          if (!lines.length) throw new Error("Paste at least one line: Name, Title, email");
+          const verified = $("or-paste-verified").checked;
+          const q = (v) => `"${String(v || "").replace(/"/g, '""')}"`;
+          const rows = lines.map((line) => {
+            const emailMatch = line.match(/[^\s,;<>]+@[^\s,;<>]+\.[A-Za-z]{2,}/);
+            const email = emailMatch ? emailMatch[0] : "";
+            const rest = line.replace(email, "").split(/[,;\t|]/).map((x) => x.trim()).filter(Boolean);
+            return [rest[0] || "", rest.slice(1).join(", "), email, email ? (verified ? "Verified" : "Guessed") : ""].map(q).join(",");
+          });
+          const csv = "Name,Title,Email,Email Status\n" + rows.join("\n");
+          const data = await api(`${campaignPath()}/contacts/import`, { method: "POST", body: { csv } });
+          applyResponse(data);
+          toast(`Added ${data.added} ${data.added === 1 ? "person" : "people"}.`, data.added ? "success" : "warning");
+          (data.skipped || []).slice(0, 4).forEach((m) => toast(m, "warning"));
+        });
       case "rebuild":
         return run("rebuild", async () => {
           const data = await api("/campaigns", { method: "POST", body: { job_key: state.current.job_key, rebuild: true } });
@@ -629,6 +746,12 @@
     if (action === "campaign-status" || action === "applied-at") {
       const body = action === "campaign-status" ? { status: el.value } : { applied_at: el.value };
       return run("campaign", async () => applyResponse(await api(campaignPath(), { method: "PATCH", body })));
+    }
+    if (action === "company-domain") {
+      return run("domain", async () => {
+        applyResponse(await api(campaignPath(), { method: "PATCH", body: { company_domain: el.value.trim() } }));
+        toast("Domain saved.", "success");
+      });
     }
     if (action === "contact-persona") {
       return run(`persona-${el.dataset.contact}`, async () => {

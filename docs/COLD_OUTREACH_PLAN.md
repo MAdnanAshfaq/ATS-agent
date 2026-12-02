@@ -478,3 +478,20 @@ Phase 1 is in the codebase:
 | Tests | `tests/test_outreach.py` |
 
 Next: Phase 2 (Apollo API search/reveal, SMTP/IMAP delivery, company research hooks).
+
+### Cost-free finding & key isolation (added)
+
+No paid API is required:
+
+- **People:** per-persona one-click Google (`site:linkedin.com/in`) and LinkedIn searches, plus a link to the
+  Apollo web app (free account). Nothing is scraped; the user opens the results.
+- **Emails:** paste from Apollo (single, list paste, or CSV export), or **Guess**: `email_finder.py` builds likely
+  addresses from the company's format. Formats are learned per domain from Apollo-verified addresses and from
+  addresses that got a reply; a bounce marks a guessed format as failed and suggests the next one. The domain's
+  MX record is checked over DNS-over-HTTPS. No SMTP probing (blocked on most hosts, unreliable, risks blacklisting).
+- **LLM keys:** outreach pins the user's keys that no other feature used in the last 2 minutes
+  (`gemini_client.pin_thread_for_feature`), so it never competes with a running resume pipeline; "Write for all"
+  runs up to 2 people per free key in parallel and goes one at a time when every key is busy.
+- **Call budget:** 1 call per job (context), 1 per person (writing) plus 1 only when the draft has a hard
+  problem (unsourced number, placeholder, cliché), 0–1 per reply (bounces, out-of-office and unsubscribes are
+  handled by rules).

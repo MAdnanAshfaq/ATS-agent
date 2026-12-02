@@ -128,8 +128,73 @@ def set_thread_llm_from_settings(settings: dict):
     _THREAD_LOCAL.llm_provider = _llm.active_provider(settings or {}, entries)
     _THREAD_LOCAL.llm_settings = settings or {}
     _THREAD_LOCAL.active_index = 0
+    _THREAD_LOCAL.llm_owner = "app"  # a feature that wants its own keys re-tags after this
+    if hasattr(_THREAD_LOCAL, "timeout_seconds"):
+        delattr(_THREAD_LOCAL, "timeout_seconds")
     if entries:
         logger.info(f"[LLM Pool] Pinned {len(entries)} key(s); active provider: {_THREAD_LOCAL.llm_provider}.")
+
+
+# ── Per-feature key isolation ────────────────────────────────────────────────
+# Every client hand-out stamps which feature ("owner") last used a key. A feature
+# such as outreach can then pin the keys nobody else has touched recently, so it
+# never competes with a running resume pipeline for the same key's rate limit.
+_KEY_LAST_USED: dict = {}   # key -> (timestamp, owner)
+
+
+def _stamp_key_use(key: str) -> None:
+    if not key:
+        return
+    owner = getattr(_THREAD_LOCAL, "llm_owner", "app")
+    with _KEY_LOCK:
+        _KEY_LAST_USED[key] = (time.time(), owner)
+
+
+def keys_in_use_elsewhere(owner: str, window_seconds: float = 120.0) -> set:
+    """Keys another feature used within the window (i.e. probably still busy)."""
+    now = time.time()
+    with _KEY_LOCK:
+        return {k for k, (ts, o) in _KEY_LAST_USED.items() if o != owner and now - ts < window_seconds}
+
+
+def pin_thread_for_feature(settings: dict, owner: str, offset: int = 0, window_seconds: float = 120.0,
+                           timeout_seconds: float = 0) -> dict:
+    """Pin this thread to the user's keys, ordered for a background feature.
+
+    Within the active provider: keys no other feature used recently come first
+    (least recently used first), busy and cooling keys last. `offset` rotates the
+    free keys so parallel workers of the same feature start on different keys.
+    Other providers keep their place as fallback. Returns a small summary.
+    """
+    set_thread_llm_from_settings(settings or {})
+    _THREAD_LOCAL.llm_owner = owner
+    if timeout_seconds:
+        _THREAD_LOCAL.timeout_seconds = timeout_seconds
+    entries = list(getattr(_THREAD_LOCAL, "llm_entries", None) or [])
+    if not entries:
+        # No keys in settings: fall back to the server's .env keys, as other features do.
+        if hasattr(_THREAD_LOCAL, "llm_entries"):
+            delattr(_THREAD_LOCAL, "llm_entries")
+        entries = _load_entries()
+        if not entries:
+            return {"free": 0, "busy": 0, "total": 0}
+    active = getattr(_THREAD_LOCAL, "llm_provider", None) or get_active_provider()
+    busy = keys_in_use_elsewhere(owner, window_seconds)
+    now = time.time()
+    with _KEY_LOCK:
+        cooling = {k for k, t in _KEY_COOLDOWNS.items() if now < t}
+        last = {k: v[0] for k, v in _KEY_LAST_USED.items()}
+    primary = [e for e in entries if e.get("provider") == active and e.get("key") not in _DEAD_KEYS]
+    rest = [e for e in entries if e.get("provider") != active]
+    free = sorted((e for e in primary if e["key"] not in busy and e["key"] not in cooling),
+                  key=lambda e: last.get(e["key"], 0))
+    taken = [e for e in primary if e not in free]
+    if free and offset:
+        k = offset % len(free)
+        free = free[k:] + free[:k]
+    _THREAD_LOCAL.llm_entries = free + taken + rest
+    _THREAD_LOCAL.active_index = 0
+    return {"free": len(free), "busy": len(taken), "total": len(primary)}
 
 
 def is_key_invalid_error(e: Exception) -> bool:
@@ -364,7 +429,8 @@ def set_thread_gemini_keys(keys: List[str]):
 
 def clear_thread_gemini_keys():
     """Clear thread-local keys/provider upon request/pipeline completion."""
-    for attr in ("gemini_keys", "llm_entries", "llm_provider", "llm_settings", "active_index"):
+    for attr in ("gemini_keys", "llm_entries", "llm_provider", "llm_settings", "active_index", "llm_owner",
+                 "timeout_seconds"):
         if hasattr(_THREAD_LOCAL, attr):
             delattr(_THREAD_LOCAL, attr)
 
@@ -438,10 +504,12 @@ def get_gemini_client(force_rotate: bool = False, timeout_seconds: float = 30.0)
     if force_rotate:
         rotate_key(reason="manual request")
     entry = get_active_entry()
+    _stamp_key_use(entry.get("key", ""))
     if entry["provider"] != "gemini":
         return _llm.CompatClient(entry["provider"], entry["key"],
                                  entry.get("base_url", ""), entry.get("model", ""))
     key = entry["key"]
+    timeout_seconds = getattr(_THREAD_LOCAL, "timeout_seconds", None) or timeout_seconds
     timeout_ms = max(20000, int(timeout_seconds * 1000))
     try:
         http_opts = types.HttpOptions(
