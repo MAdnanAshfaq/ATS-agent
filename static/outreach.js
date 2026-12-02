@@ -55,7 +55,7 @@
     closed: "Closed",
   };
 
-  const state = { campaigns: [], current: null, busy: new Set(), openContacts: new Set(), mail: null };
+  const state = { campaigns: [], current: null, busy: new Set(), openContacts: new Set(), mail: null, composer: {}, openDetails: new Set() };
 
   const esc = (v) => (typeof escapeHtml === "function" ? escapeHtml(v == null ? "" : String(v)) : String(v == null ? "" : v));
   const toast = (msg, type) => (typeof showToast === "function" ? showToast(msg, type) : console.log(msg));
@@ -593,61 +593,146 @@
           </div>
         </div>
         ${open ? `<div class="or-contact-body">
-          <div class="or-contact-info">
-            <span class="or-email-edit">
-              <input class="form-input" type="email" data-email-input="${esc(ct.id)}" value="${esc(ct.email)}" placeholder="Paste email from Apollo" maxlength="200">
-              <select class="form-input or-inline-select" data-email-status="${esc(ct.id)}">
-                ${["verified", "guessed", "unknown"].map((k) => `<option value="${k}" ${ct.email_status === k ? "selected" : ""}>${esc(EMAIL_STATUS[k])}</option>`).join("")}
-                ${ct.email_status === "bounced" ? `<option value="bounced" selected>Bounced</option>` : ""}
-              </select>
-              <button type="button" class="btn btn-ghost-sm" data-action="save-email" data-contact="${esc(ct.id)}" data-busy-key="email-${esc(ct.id)}">Save</button>
-              <button type="button" class="or-link-btn" data-action="guess-contact-email" data-contact="${esc(ct.id)}">Guess</button>
-            </span>
-            ${ct.linkedin_url ? `<a href="${esc(ct.linkedin_url)}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-linkedin"></i> Profile</a>` : ""}
-            <select class="form-input or-inline-select" data-action="contact-persona" data-contact="${esc(ct.id)}" title="Who they are">
-              ${Object.entries(PERSONA_LABELS).map(([k, v]) => `<option value="${k}" ${ct.persona === k ? "selected" : ""}>${v}</option>`).join("")}
-            </select>
-            <button type="button" class="btn-icon-subtle or-danger-text" data-action="delete-contact" data-contact="${esc(ct.id)}" title="Remove"><i class="fa-solid fa-trash"></i></button>
-          </div>
-          <div class="or-guesses" id="or-guesses-${esc(ct.id)}"></div>
           ${ct.email_suggestion ? `<div class="or-hint or-hint-warn">That address bounced. Next most likely:
             <button type="button" class="or-guess" data-action="use-guess" data-contact="${esc(ct.id)}" data-email="${esc(ct.email_suggestion.email)}">${esc(ct.email_suggestion.email)}</button>
             The emails will start over for the new address.</div>` : ""}
-          ${!ct.email ? `<div class="or-hint">No email yet. Paste it from Apollo, click Guess, or just use the LinkedIn note below.</div>` : ""}
-          ${emailWarn && ct.email_status !== "bounced" ? `<div class="or-hint or-hint-warn">This email isn't verified. Guessed addresses often bounce, and bounces hurt your inbox's reputation. Send to one person first and see if it bounces.</div>` : ""}
-
           ${followupBanner(ct)}
-          ${renderNotesAndTags(ct)}
-
-          <div class="or-small or-muted or-section-label">Messages <span>(optional: write your own and just tag the outcome, or let HollaBuddy draft them)</span></div>
-          <div class="or-generate">
-            <input class="form-input" placeholder="Optional: anything to steer the messages (e.g. mention I'm relocating to Austin)" data-instruction="${esc(ct.id)}" maxlength="500" value="${esc((seq && seq.instruction) || "")}">
-            <button type="button" class="btn btn-primary btn-sm" data-action="generate" data-contact="${esc(ct.id)}" data-busy-key="${esc(genKey)}" ${["bounced", "opted_out"].includes(ct.status) ? "disabled" : ""}>
-              <i class="fa-solid fa-wand-magic-sparkles"></i> ${seq ? "Rewrite unsent" : "Write messages"}
-            </button>
-          </div>
-
-          ${seq ? renderReview(seq) + steps.map((s) => renderStep(ct, s)).join("") : ""}
-          ${renderReplies(ct)}
+          ${renderThread(ct)}
+          ${renderComposer(ct)}
+          ${renderReplyBox(ct)}
+          ${renderTags(ct)}
+          <details class="or-details" ${state.openDetails.has(ct.id) ? "open" : ""}>
+            <summary data-action="toggle-details" data-contact="${esc(ct.id)}">Details: email, context, who they are</summary>
+            <div class="or-details-body">
+              <div class="or-contact-info">
+                <span class="or-email-edit">
+                  <input class="form-input" type="email" data-email-input="${esc(ct.id)}" value="${esc(ct.email)}" placeholder="Paste email from Apollo" maxlength="200">
+                  <select class="form-input or-inline-select" data-email-status="${esc(ct.id)}">
+                    ${["verified", "guessed", "unknown"].map((k) => `<option value="${k}" ${ct.email_status === k ? "selected" : ""}>${esc(EMAIL_STATUS[k])}</option>`).join("")}
+                    ${ct.email_status === "bounced" ? `<option value="bounced" selected>Bounced</option>` : ""}
+                  </select>
+                  <button type="button" class="btn btn-ghost-sm" data-action="save-email" data-contact="${esc(ct.id)}" data-busy-key="email-${esc(ct.id)}">Save</button>
+                  <button type="button" class="or-link-btn" data-action="guess-contact-email" data-contact="${esc(ct.id)}">Guess</button>
+                </span>
+                ${ct.linkedin_url ? `<a href="${esc(ct.linkedin_url)}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-linkedin"></i> Profile</a>` : ""}
+                <select class="form-input or-inline-select" data-action="contact-persona" data-contact="${esc(ct.id)}" title="Who they are">
+                  ${Object.entries(PERSONA_LABELS).map(([k, v]) => `<option value="${k}" ${ct.persona === k ? "selected" : ""}>${v}</option>`).join("")}
+                </select>
+                <button type="button" class="btn-icon-subtle or-danger-text" data-action="delete-contact" data-contact="${esc(ct.id)}" title="Remove this person"><i class="fa-solid fa-trash"></i></button>
+              </div>
+              <div class="or-guesses" id="or-guesses-${esc(ct.id)}"></div>
+              ${emailWarn && ct.email_status !== "bounced" ? `<div class="or-hint or-hint-warn">This email isn't verified. Guessed addresses often bounce, and bounces hurt your inbox's reputation.</div>` : ""}
+              ${renderNotes(ct)}
+              ${seq ? `<div class="or-generate">
+                <input class="form-input" placeholder="Optional: anything to steer the messages" data-instruction="${esc(ct.id)}" maxlength="500" value="${esc(seq.instruction || "")}">
+                <button type="button" class="btn btn-secondary btn-sm" data-action="generate" data-contact="${esc(ct.id)}" data-busy-key="${esc(genKey)}" ${["bounced", "opted_out"].includes(ct.status) ? "disabled" : ""}>
+                  <i class="fa-solid fa-wand-magic-sparkles"></i> Rewrite unsent</button>
+              </div>` : ""}
+            </div>
+          </details>
         </div>` : ""}
       </div>`;
   }
 
-  function renderNotesAndTags(ct) {
-    const tags = ct.tags || [];
-    const custom = tags.filter((t) => !OUTCOME_TAGS[t]);
+  function renderNotes(ct) {
     return `
       <div class="or-notes">
         <label class="or-field"><span>Context about ${esc(ct.first_name || "them")} <span class="or-muted">(used when writing messages)</span></span>
           <textarea class="form-input" rows="2" maxlength="1500" data-notes-input="${esc(ct.id)}" placeholder="How you know them, what they work on, who referred you, what you talked about...">${esc(ct.notes || "")}</textarea></label>
         <button type="button" class="btn btn-ghost-sm" data-action="save-notes" data-contact="${esc(ct.id)}" data-busy-key="notes-${esc(ct.id)}"><i class="fa-solid fa-floppy-disk"></i> Save context</button>
-      </div>
+      </div>`;
+  }
+
+  function renderTags(ct) {
+    const tags = ct.tags || [];
+    const custom = tags.filter((t) => !OUTCOME_TAGS[t]);
+    return `
       <div class="or-tags">
         <span class="or-small or-muted">Outcome:</span>
         ${Object.entries(OUTCOME_TAGS).map(([k, v]) => `<button type="button" class="or-tag ${tags.includes(k) ? "is-on" : ""} ${CONVERTED.includes(k) ? "or-tag-win" : ""}" data-action="toggle-tag" data-contact="${esc(ct.id)}" data-tag="${esc(k)}" aria-pressed="${tags.includes(k)}">${esc(v)}</button>`).join("")}
         ${custom.map((t) => `<button type="button" class="or-tag is-on" data-action="toggle-tag" data-contact="${esc(ct.id)}" data-tag="${esc(t)}" title="Remove tag">${esc(t)} <i class="fa-solid fa-xmark"></i></button>`).join("")}
         <input class="form-input or-tag-input" data-tag-input="${esc(ct.id)}" placeholder="+ own tag" maxlength="30">
       </div>`;
+  }
+
+  /* Conversation: what was sent and what came back, oldest first. */
+  function renderThread(ct) {
+    const steps = (ct.sequence && ct.sequence.steps) || [];
+    const sent = steps.filter((s) => s.status === "sent");
+    const lastSent = sent.slice().sort((x, y) => String(y.sent_at).localeCompare(String(x.sent_at)))[0];
+    const items = [];
+    sent.forEach((s) => items.push({ at: s.sent_at, html: `
+      <div class="or-msg or-msg-out">
+        <div class="or-msg-meta">${s.channel === "linkedin" ? '<i class="fa-brands fa-linkedin"></i> LinkedIn note' : s.step === 0 ? "Email" : `Follow-up ${s.step}`} · ${esc(fmtDate(s.sent_at))}
+          ${lastSent && s.id === lastSent.id ? `<button type="button" class="or-link-btn" data-action="undo" data-contact="${esc(ct.id)}" data-step="${esc(s.id)}" data-busy-key="step-${esc(s.id)}" title="Mark as not sent">Undo</button>` : ""}</div>
+        <div class="or-bubble">${s.channel === "email" && s.step === 0 && s.subject ? `<div class="or-bubble-subject">${esc(s.subject)}</div>` : ""}${esc(s.body)}</div>
+      </div>` }));
+    if (ct.contacted_at && !sent.some((s) => s.channel === "email")) {
+      items.push({ at: ct.contacted_at, html: `<div class="or-msg-system">You reached out on your own · ${esc(fmtDate(ct.contacted_at))}</div>` });
+    }
+    (ct.manual_followups || []).forEach((at, i) => items.push({ at, html: `<div class="or-msg-system">You followed up${(ct.manual_followups || []).length > 1 ? ` (${i + 1})` : ""} · ${esc(fmtDate(at))}</div>` }));
+    (ct.replies || []).forEach((r) => items.push({ at: r.received_at, html: `
+      <div class="or-msg or-msg-in">
+        <div class="or-msg-meta">${esc(ct.first_name || ct.full_name)} · ${esc(fmtDate(r.received_at))}
+          <span class="or-chip or-chip-reply-${esc(r.classification)}">${esc(REPLY_LABELS[r.classification] || r.classification)}</span></div>
+        <div class="or-bubble">${esc(r.text || r.summary || "")}</div>
+        ${r.next_step || r.suggested_response || r.referred_contact ? `<div class="or-msg-assist">
+          ${r.next_step ? `<div><i class="fa-solid fa-robot"></i> <strong>Next:</strong> ${esc(r.next_step)}</div>` : ""}
+          ${r.referred_contact ? `<div>Suggested contact: <strong>${esc(r.referred_contact.full_name)}</strong> ${esc(r.referred_contact.title || "")} ${esc(r.referred_contact.email || "")}
+            <button type="button" class="or-link-btn" data-action="add-referred" data-contact="${esc(ct.id)}" data-reply="${esc(r.id)}"><i class="fa-solid fa-user-plus"></i> Add</button></div>` : ""}
+          ${r.suggested_response ? `<details class="or-suggested"><summary>Suggested answer</summary><pre>${esc(r.suggested_response)}</pre>
+            <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(r.suggested_response)}"><i class="fa-regular fa-copy"></i> Copy</button></details>` : ""}
+        </div>` : ""}
+      </div>` }));
+    if (!items.length) return "";
+    items.sort((x, y) => String(x.at || "").localeCompare(String(y.at || "")));
+    return `<div class="or-thread">${items.map((i) => i.html).join("")}</div>`;
+  }
+
+  /* Only the next message to send is shown; the rest wait their turn. */
+  function renderComposer(ct) {
+    const seq = ct.sequence;
+    const genKey = `gen-${ct.id}`;
+    const canWrite = !["bounced", "opted_out"].includes(ct.status);
+    if (!seq) {
+      if (!["new", "active"].includes(ct.status) || (ct.replies || []).length) return "";
+      return `<div class="or-composer or-composer-empty">
+        <div class="or-small or-muted">Write your own email and set "Contacted on" above, or let HollaBuddy draft the emails and a LinkedIn note.</div>
+        <div class="or-generate">
+          <input class="form-input" placeholder="Optional: anything to steer the messages (e.g. mention I'm relocating to Austin)" data-instruction="${esc(ct.id)}" maxlength="500">
+          <button type="button" class="btn btn-primary btn-sm" data-action="generate" data-contact="${esc(ct.id)}" data-busy-key="${esc(genKey)}" ${canWrite ? "" : "disabled"}>
+            <i class="fa-solid fa-wand-magic-sparkles"></i> Write messages</button>
+        </div></div>`;
+    }
+    if (!["new", "active"].includes(ct.status)) return "";
+    const order = (s) => (s.channel === "email" ? s.step * 2 : 1);
+    const drafts = seq.steps.filter((s) => s.status === "draft").sort((x, y) => order(x) - order(y));
+    if (!drafts.length) return "";
+    const preferLi = !ct.email;
+    const chosen = drafts.find((s) => s.id === state.composer[ct.id])
+      || (preferLi ? drafts.find((s) => s.channel === "linkedin") : null) || drafts[0];
+    // One switch: between the LinkedIn note and the next email.
+    const other = chosen.channel === "linkedin"
+      ? drafts.find((s) => s.channel === "email")
+      : drafts.find((s) => s.channel === "linkedin");
+    const others = other ? [other] : [];
+    const review = (seq.review && (seq.review.findings || []).length) ? renderReview(seq) : "";
+    return `<div class="or-composer">
+      <div class="or-composer-head"><span><strong>Next:</strong> ${esc(stepLabel(chosen))} <span class="or-muted">· ${esc(dueLabel(chosen))}</span></span>
+        ${others.map((o) => `<button type="button" class="or-link-btn" data-action="pick-draft" data-contact="${esc(ct.id)}" data-step="${esc(o.id)}">${o.channel === "linkedin" ? '<i class="fa-brands fa-linkedin"></i> LinkedIn note instead' : `<i class="fa-regular fa-envelope"></i> ${esc(stepLabel(o))} instead`}</button>`).join("")}</div>
+      ${review}
+      ${renderStep(ct, chosen)}
+    </div>`;
+  }
+
+  function renderReplyBox(ct) {
+    const steps = (ct.sequence && ct.sequence.steps) || [];
+    const reached = steps.some((s) => s.status === "sent") || ct.contacted_at || (ct.replies || []).length;
+    if (!reached) return "";
+    return `<div class="or-replybox">
+      <textarea class="form-input" rows="2" placeholder="They replied? Paste it or say what they said in your own words." data-reply-input="${esc(ct.id)}"></textarea>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="log-reply" data-contact="${esc(ct.id)}" data-busy-key="reply-${esc(ct.id)}" title="Follow-ups stop and HollaBuddy suggests your answer"><i class="fa-solid fa-reply"></i> Log reply</button>
+    </div>`;
   }
 
   function renderReview(seq) {
@@ -670,10 +755,6 @@
     const busy = `data-busy-key="step-${esc(s.id)}"`;
     return `
       <div class="or-step or-step-${esc(s.status)}">
-        <div class="or-step-head">
-          <strong>${esc(stepLabel(s))}</strong>
-          <span class="or-muted or-small">${esc(dueLabel(s))}</span>
-        </div>
         ${!isLi ? `<input class="form-input or-subject" ${ids} data-field="subject" value="${esc(s.subject)}" placeholder="Subject" ${editable && s.step === 0 ? "" : "readonly"}>` : ""}
         <textarea class="form-input or-body" ${ids} data-field="body" rows="${isLi ? 3 : 7}" ${isLi ? 'maxlength="300"' : ""} ${editable ? "" : "readonly"}>${esc(s.body)}</textarea>
         ${isLi ? `<div class="or-small or-muted" data-counter="${esc(s.id)}">${(s.body || "").length}/300</div>` : ""}
@@ -691,31 +772,8 @@
                ${ct.email && editable ? `<button type="button" class="btn btn-ghost-sm" data-action="mailto" ${ids}><i class="fa-solid fa-envelope-open-text"></i> Email app</button>` : ""}`}
           ${editable ? `<button type="button" class="btn btn-primary btn-sm" data-action="mark-sent" ${ids} ${busy}><i class="fa-solid fa-check"></i> I sent it</button>
             <button type="button" class="btn btn-ghost-sm" data-action="skip" ${ids} ${busy}>Skip</button>`
-            : s.status !== "stopped" ? `<button type="button" class="btn btn-ghost-sm" data-action="undo" ${ids} ${busy}>Undo</button>` : ""}
+            : ""}
         </div>
-      </div>`;
-  }
-
-  function renderReplies(ct) {
-    const replies = ct.replies || [];
-    const key = `reply-${ct.id}`;
-    return `
-      <div class="or-replies">
-        <div class="or-card-title">Replies</div>
-        ${replies.map((r) => `
-          <div class="or-reply">
-            <div class="or-reply-head"><span class="or-chip or-chip-reply-${esc(r.classification)}">${esc(REPLY_LABELS[r.classification] || r.classification)}</span>
-              <span class="or-muted or-small">${esc(fmtDate(r.received_at))}</span></div>
-            ${r.summary ? `<div>${esc(r.summary)}</div>` : ""}
-            ${r.next_step ? `<div class="or-small"><strong>Next:</strong> ${esc(r.next_step)}</div>` : ""}
-            ${r.referred_contact ? `<div class="or-small">Suggested contact: <strong>${esc(r.referred_contact.full_name)}</strong> ${esc(r.referred_contact.title || "")} ${esc(r.referred_contact.email || "")}
-              <button type="button" class="btn btn-ghost-sm" data-action="add-referred" data-contact="${esc(ct.id)}" data-reply="${esc(r.id)}"><i class="fa-solid fa-user-plus"></i> Add</button></div>` : ""}
-            ${r.suggested_response ? `<details class="or-suggested"><summary>Suggested answer</summary>
-              <pre>${esc(r.suggested_response)}</pre>
-              <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(r.suggested_response)}"><i class="fa-regular fa-copy"></i> Copy</button></details>` : ""}
-          </div>`).join("")}
-        <textarea class="form-input" rows="3" placeholder="Got a reply? Paste it, or write what they said in your own words (e.g. 'Call on Friday, she'll refer me to the hiring manager'). Follow-ups stop and HollaBuddy suggests your answer." data-reply-input="${esc(ct.id)}"></textarea>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="log-reply" data-contact="${esc(ct.id)}" data-busy-key="${esc(key)}"><i class="fa-solid fa-reply"></i> Log reply</button>
       </div>`;
   }
 
@@ -965,6 +1023,14 @@
         const email = document.querySelector(`[data-email-input="${CSS.escape(contactId)}"]`).value.trim();
         const status = document.querySelector(`[data-email-status="${CSS.escape(contactId)}"]`).value;
         return run(`email-${contactId}`, async () => saveEmail(contactId, email, status));
+      }
+      case "pick-draft":
+        state.composer[contactId] = stepId;
+        return render();
+      case "toggle-details": {
+        const det = el.closest("details");
+        if (det && det.open) state.openDetails.delete(contactId); else state.openDetails.add(contactId);
+        return undefined;
       }
       case "followup":
         return run(`fu-${contactId}`, async () => {
