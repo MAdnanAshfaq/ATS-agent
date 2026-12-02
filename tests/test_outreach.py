@@ -150,6 +150,28 @@ class TestReview(unittest.TestCase):
         self.assertTrue(seq["review"]["changes"])
         self.assertIn("HollaBuddy Outreach Review", calls)
 
+    def test_rewrite_revises_current_draft_with_instruction(self):
+        """'Rewrite' with an instruction works on what's there (including hand edits)."""
+        camp = {"job_key": "run_1", "company": "Northwind", "role": "Senior Data Engineer",
+                "context": oc.build_context(RUN, use_llm=False), "applied_at": ""}
+        contact = oc.make_contact({"full_name": "Jamie Rivera", "title": "Engineering Manager"})
+        with patch.object(og, "_llm_json", return_value=None):
+            contact["sequence"] = og.generate_sequence(camp, contact, MASTER, oc.candidate_profile(MASTER), self.allowed)
+        contact["sequence"]["steps"][0]["body"] = "Hi Jamie, MY OWN EDITED LINE about Spark. Open to a chat?"
+        prompts = []
+
+        def fake_llm(prompt, label, **kw):
+            prompts.append((label, prompt))
+            return None
+
+        with patch.object(og, "_llm_json", side_effect=fake_llm):
+            og.generate_sequence(camp, contact, MASTER, oc.candidate_profile(MASTER), self.allowed,
+                                 instruction="make it shorter and warmer")
+        writer = next(p for label, p in prompts if label == "Outreach Writer")
+        self.assertIn("make it shorter and warmer", writer)
+        self.assertIn("CURRENT DRAFTS", writer)
+        self.assertIn("MY OWN EDITED LINE", writer)
+
 
 class TestScheduleAndReplies(unittest.TestCase):
     def _contact_with_sequence(self):

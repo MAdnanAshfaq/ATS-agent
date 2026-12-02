@@ -623,11 +623,6 @@
               <div class="or-guesses" id="or-guesses-${esc(ct.id)}"></div>
               ${emailWarn && ct.email_status !== "bounced" ? `<div class="or-hint or-hint-warn">This email isn't verified. Guessed addresses often bounce, and bounces hurt your inbox's reputation.</div>` : ""}
               ${renderNotes(ct)}
-              ${seq ? `<div class="or-generate">
-                <input class="form-input" placeholder="Optional: anything to steer the messages" data-instruction="${esc(ct.id)}" maxlength="500" value="${esc(seq.instruction || "")}">
-                <button type="button" class="btn btn-secondary btn-sm" data-action="generate" data-contact="${esc(ct.id)}" data-busy-key="${esc(genKey)}" ${["bounced", "opted_out"].includes(ct.status) ? "disabled" : ""}>
-                  <i class="fa-solid fa-wand-magic-sparkles"></i> Rewrite unsent</button>
-              </div>` : ""}
             </div>
           </details>
         </div>` : ""}
@@ -697,11 +692,12 @@
     if (!seq) {
       if (!["new", "active"].includes(ct.status) || (ct.replies || []).length) return "";
       return `<div class="or-composer or-composer-empty">
-        <div class="or-small or-muted">Write your own email and set "Contacted on" above, or let HollaBuddy draft the emails and a LinkedIn note.</div>
-        <div class="or-generate">
-          <input class="form-input" placeholder="Optional: anything to steer the messages (e.g. mention I'm relocating to Austin)" data-instruction="${esc(ct.id)}" maxlength="500">
+        <label class="or-field"><span><strong>How should HollaBuddy write it?</strong> <span class="or-muted">Tone, what to mention, what to ask for. Leave empty for a standard first email.</span></span>
+          <textarea class="form-input" rows="2" data-instruction="${esc(ct.id)}" maxlength="500" placeholder="e.g. Keep it under 80 words, mention my Kafka migration at Strive, ask for a 15-minute call"></textarea></label>
+        <div class="or-row-actions">
           <button type="button" class="btn btn-primary btn-sm" data-action="generate" data-contact="${esc(ct.id)}" data-busy-key="${esc(genKey)}" ${canWrite ? "" : "disabled"}>
-            <i class="fa-solid fa-wand-magic-sparkles"></i> Write messages</button>
+            <i class="fa-solid fa-wand-magic-sparkles"></i> Write it</button>
+          <span class="or-small or-muted">You can edit everything it writes. Or write your own email and set "Contacted on" above.</span>
         </div></div>`;
     }
     if (!["new", "active"].includes(ct.status)) return "";
@@ -721,7 +717,15 @@
       <div class="or-composer-head"><span><strong>Next:</strong> ${esc(stepLabel(chosen))} <span class="or-muted">· ${esc(dueLabel(chosen))}</span></span>
         ${others.map((o) => `<button type="button" class="or-link-btn" data-action="pick-draft" data-contact="${esc(ct.id)}" data-step="${esc(o.id)}">${o.channel === "linkedin" ? '<i class="fa-brands fa-linkedin"></i> LinkedIn note instead' : `<i class="fa-regular fa-envelope"></i> ${esc(stepLabel(o))} instead`}</button>`).join("")}</div>
       ${review}
+      <div class="or-small or-muted"><i class="fa-solid fa-pen"></i> Click into the text to edit it yourself, then Save edits.</div>
       ${renderStep(ct, chosen)}
+      <div class="or-rewrite">
+        <input class="form-input" data-instruction="${esc(ct.id)}" maxlength="500"
+          placeholder="Or tell HollaBuddy what to change: shorter, warmer, mention X, different ask..." aria-label="What to change">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="generate" data-contact="${esc(ct.id)}" data-step="${esc(chosen.id)}" data-busy-key="gen-${esc(ct.id)}">
+          <i class="fa-solid fa-wand-magic-sparkles"></i> Rewrite</button>
+      </div>
+      ${seq.instruction ? `<div class="or-small or-muted">Last instruction: “${esc(seq.instruction)}”</div>` : ""}
     </div>`;
   }
 
@@ -756,7 +760,7 @@
     return `
       <div class="or-step or-step-${esc(s.status)}">
         ${!isLi ? `<input class="form-input or-subject" ${ids} data-field="subject" value="${esc(s.subject)}" placeholder="Subject" ${editable && s.step === 0 ? "" : "readonly"}>` : ""}
-        <textarea class="form-input or-body" ${ids} data-field="body" rows="${isLi ? 3 : 7}" ${isLi ? 'maxlength="300"' : ""} ${editable ? "" : "readonly"}>${esc(s.body)}</textarea>
+        <textarea class="form-input or-body" ${ids} data-field="body" rows="${isLi ? 3 : Math.min(22, Math.max(7, String(s.body || "").split(/\n/).length + Math.ceil(String(s.body || "").length / 95)))}" ${isLi ? 'maxlength="300"' : ""} ${editable ? "" : "readonly"}>${esc(s.body)}</textarea>
         ${isLi ? `<div class="or-small or-muted" data-counter="${esc(s.id)}">${(s.body || "").length}/300</div>` : ""}
         ${!isLi && s.signature ? `<pre class="or-signature">${esc(s.signature)}</pre>` : ""}
         <div class="or-step-actions">
@@ -923,7 +927,9 @@
       case "generate":
         return run(`gen-${contactId}`, async () => {
           const input = document.querySelector(`[data-instruction="${CSS.escape(contactId)}"]`);
-          el.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Writing and reviewing…`;
+          // Rewriting: keep the user's own edits as the starting point.
+          if (stepId) await saveStepIfChanged(contactId, stepId);
+          el.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> ${stepId ? "Rewriting…" : "Writing and reviewing…"}`;
           const data = await api(`${campaignPath()}/contacts/${contactId}/generate`, {
             method: "POST", body: { instruction: input ? input.value : "" },
           });
@@ -1142,6 +1148,11 @@
 
   function onKeydown(e) {
     const el = e.target;
+    if (e.key === "Enter" && el.matches && el.matches(".or-rewrite input[data-instruction]")) {
+      e.preventDefault();
+      el.parentElement.querySelector("button[data-action='generate']")?.click();
+      return;
+    }
     if (e.key === "Enter" && el.dataset && el.dataset.tagInput) {
       e.preventDefault();
       const v = el.value.trim();

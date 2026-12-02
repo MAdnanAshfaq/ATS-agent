@@ -256,6 +256,33 @@ def _fallback_sequence(campaign: dict, contact: dict, candidate: dict) -> dict:
             "linkedin_note": li[:LINKEDIN_MAX_CHARS], "grounding": [], "source": "rules"}
 
 
+def _current_drafts_block(contact: dict, revising: bool) -> str:
+    """On a rewrite, the writer revises what's there (keeping what works) instead of
+    starting over, and never repeats what was already sent."""
+    steps = (contact.get("sequence") or {}).get("steps") or []
+    if not steps:
+        return ""
+
+    def label(st):
+        return "LinkedIn note" if st["channel"] == "linkedin" else ("Email 1" if st["step"] == 0 else f"Follow-up {st['step']}")
+
+    def line(st, n):
+        subj = f"{st.get('subject')} | " if st.get("subject") else ""
+        return f"- {label(st)}: {subj}{(st.get('body') or '')[:n]}"
+
+    sent = [st for st in steps if st.get("status") == "sent"]
+    drafts = [st for st in steps if st.get("status") == "draft" and (st.get("body") or "").strip()]
+    out = ""
+    nl = "\n"
+    if sent:
+        out += (nl + "ALREADY SENT (the new messages continue from these and must not repeat them; "
+                "return them unchanged in their slots):" + nl + nl.join(line(st, 700) for st in sent) + nl)
+    if revising and drafts:
+        out += (nl + "CURRENT DRAFTS (revise these per the instruction; keep what already works):" + nl
+                + nl.join(line(st, 900) for st in drafts) + nl)
+    return out
+
+
 def _person_block(contact: dict) -> str:
     notes = (contact.get("notes") or "").strip()
     if not notes:
@@ -269,6 +296,7 @@ def _generate_raw(campaign: dict, contact: dict, candidate: dict, master: dict, 
     persona = contact.get("persona") or "hiring_manager"
     from system_knowledge import brief as _brief
     custom = f'\nUSER\'S INSTRUCTION (follow it unless it breaks a rule): "{instruction.strip()}"\n' if instruction.strip() else ""
+    custom += _current_drafts_block(contact, bool(instruction.strip()))
     prompt = _brief("Outreach Writer (cold emails to people at the company; every claim must come from the proofs given)") + f"""
 Write a short cold-outreach sequence from {candidate.get('name') or 'the candidate'} to
 {contact.get('full_name')} ({contact.get('title') or PERSONA_LABELS.get(persona)}) about the role below.
