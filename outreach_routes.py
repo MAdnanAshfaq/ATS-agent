@@ -47,6 +47,7 @@ def _summary(c: dict) -> dict:
         "contacts": len(contacts),
         "sent": sum(1 for s in steps if s.get("status") == "sent"),
         "replies": sum(len(ct.get("replies") or []) for ct in contacts),
+        "converted": sum(1 for ct in contacts if set(ct.get("tags") or []) & {"call", "referred", "interview", "offer"}),
         "due": len(due_items(c)),
         "updated_at": c.get("updated_at"),
     }
@@ -116,7 +117,8 @@ def create_outreach_blueprint(
     def _allowed(user: str, out: Path, camp: dict, master: dict) -> set[str]:
         run = store.load_run(user, out, camp["job_key"]) or {}
         return allowed_numbers(master, run.get("tailored_resume") or {}, run.get("jd_text") or "",
-                               camp.get("context") or {}, camp.get("applied_at") or "")
+                               camp.get("context") or {}, camp.get("applied_at") or "",
+                               [c.get("notes") or "" for c in camp.get("contacts") or []])
 
     def _respond(camp: dict, **extra: Any):
         return jsonify({"success": True, "campaign": camp, "summary": _summary(camp), **extra})
@@ -294,7 +296,7 @@ def create_outreach_blueprint(
             if "full_name" in data:
                 base.pop("first_name", None)
             merged = make_contact({**base, **{k: v for k, v in data.items() if k in (
-                "full_name", "title", "email", "email_status", "linkedin_url", "persona", "notes")}},
+                "full_name", "title", "email", "email_status", "linkedin_url", "persona", "notes", "tags")}},
                 source=c.get("source", "manual"))
             old_email = c.get("email")
             if merged["email"] and merged["email"] != old_email:
@@ -305,6 +307,18 @@ def create_outreach_blueprint(
                     raise ValueError("That person asked not to be contacted.")
             for k in ("full_name", "first_name", "title", "email", "email_status", "linkedin_url", "persona", "notes"):
                 c[k] = merged[k]
+            if "tags" in data:
+                added = set(merged["tags"]) - set(c.get("tags") or [])
+                c["tags"] = merged["tags"]
+                if added & {"replied", "not_interested", "call", "referred", "interview", "offer"} \
+                        and c.get("status") in ("new", "active"):
+                    # They answered (outside the app): no more follow-up reminders.
+                    c["status"] = "replied"
+                    for st in (c.get("sequence") or {}).get("steps") or []:
+                        if st["status"] == "draft":
+                            st["status"] = "stopped"
+                if added & {"interview", "offer"} and camp.get("status") in ("draft", "active", "replied"):
+                    camp["status"] = "interviewing"
             if merged["email"] and merged["email"] != old_email:
                 c["email_suggestion"] = None
                 if c.get("status") == "bounced":

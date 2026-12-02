@@ -36,6 +36,17 @@
     bounce: "Bounced",
     other: "Other",
   };
+  const OUTCOME_TAGS = {
+    contacted: "Contacted",
+    replied: "Replied",
+    call: "Call booked",
+    referred: "Referred",
+    interview: "Interview",
+    offer: "Offer",
+    not_interested: "Not interested",
+  };
+  const CONVERTED = ["call", "referred", "interview", "offer"];
+  const tagLabel = (t) => OUTCOME_TAGS[t] || t;
   const CAMPAIGN_STATUS = {
     draft: "Draft",
     active: "Active",
@@ -187,9 +198,10 @@
     const rows = Object.entries(st.by_persona).map(([k, v]) => `
       <div class="or-stat-row"><span>${esc(PERSONA_LABELS[k] || k)}</span><span>${v.replied}/${v.contacted - v.bounced}</span><strong>${pct(v.reply_rate)}</strong></div>`).join("");
     $("or-stats").innerHTML = `
-      <div class="or-stat-big"><strong>${pct(st.total.reply_rate)}</strong><span>reply rate · ${st.total.contacted} contacted${st.total.positive ? ` · ${st.total.positive} positive` : ""}${st.interviewing ? ` · ${st.interviewing} interviewing` : ""}</span></div>
+      <div class="or-stat-big"><strong>${pct(st.total.reply_rate)}</strong><span>reply rate · ${st.total.contacted} contacted${st.total.converted ? ` · ${st.total.converted} converted` : ""}${st.total.positive ? ` · ${st.total.positive} positive` : ""}${st.interviewing ? ` · ${st.interviewing} interviewing` : ""}</span></div>
       ${rows}
-      ${st.total.bounced ? `<div class="or-small or-muted">${st.total.bounced} bounced (not counted)</div>` : ""}`;
+      ${st.total.bounced ? `<div class="or-small or-muted">${st.total.bounced} bounced (not counted)</div>` : ""}
+      ${Object.keys(st.tags || {}).length ? `<div class="or-tags or-stat-tags">${Object.entries(st.tags).sort((a, b) => b[1] - a[1]).map(([t, n]) => `<span class="or-chip ${CONVERTED.includes(t) ? "or-chip-converted" : "or-chip-tag"}">${esc(tagLabel(t))} ${n}</span>`).join("")}</div>` : ""}`;
   }
 
   function renderMail() {
@@ -320,7 +332,7 @@
         <span class="or-campaign-role">${esc(c.role || "")}</span>
         <span class="or-campaign-meta">
           <span class="or-chip or-chip-${esc(c.status)}">${esc(CAMPAIGN_STATUS[c.status] || c.status)}</span>
-          ${c.contacts} people · ${c.sent} sent${c.replies ? ` · ${c.replies} repl${c.replies === 1 ? "y" : "ies"}` : ""}
+          ${c.contacts} ${c.contacts === 1 ? "person" : "people"} · ${c.sent} sent${c.replies ? ` · ${c.replies} repl${c.replies === 1 ? "y" : "ies"}` : ""}${c.converted ? ` · <span class="or-win">${c.converted} converted</span>` : ""}
           ${c.due ? `<span class="or-due-dot">${c.due} due</span>` : ""}
         </span>
       </button>`).join("");
@@ -461,6 +473,8 @@
                 ${Object.entries(PERSONA_LABELS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}
               </select></label>
           </div>
+          <label class="or-field"><span>Context <span class="or-muted">(optional: how you know them, what they work on, who referred you)</span></span>
+            <textarea class="form-input" name="notes" rows="2" maxlength="1500" placeholder="e.g. Met at PyCon; leads the data platform team; Sara from my bootcamp works with her"></textarea></label>
           <div class="or-guesses" id="or-form-guesses"></div>
           <div class="or-row-actions"><button type="submit" class="btn btn-primary btn-sm" data-busy-key="add">Add</button>
             <button type="button" class="btn btn-ghost-sm" data-action="toggle-add">Cancel</button></div>
@@ -496,7 +510,9 @@
           </div>
           <div class="or-contact-chips">
             <span class="or-chip">${esc(PERSONA_LABELS[ct.persona] || ct.persona)}</span>
-            <span class="or-chip or-chip-${esc(ct.status)}">${esc(CONTACT_STATUS[ct.status] || ct.status)}</span>
+            ${(ct.tags || []).length
+              ? (ct.tags || []).map((t) => `<span class="or-chip ${CONVERTED.includes(t) ? "or-chip-converted" : "or-chip-tag"}">${esc(tagLabel(t))}</span>`).join("")
+              : `<span class="or-chip or-chip-${esc(ct.status)}">${esc(CONTACT_STATUS[ct.status] || ct.status)}</span>`}
             ${seq ? `<span class="or-muted or-small">${sentCount}/${steps.length} sent</span>` : ""}
             <i class="fa-solid fa-chevron-down or-caret"></i>
           </div>
@@ -525,6 +541,9 @@
           ${!ct.email ? `<div class="or-hint">No email yet. Paste it from Apollo, click Guess, or just use the LinkedIn note below.</div>` : ""}
           ${emailWarn && ct.email_status !== "bounced" ? `<div class="or-hint or-hint-warn">This email isn't verified. Guessed addresses often bounce, and bounces hurt your inbox's reputation. Send to one person first and see if it bounces.</div>` : ""}
 
+          ${renderNotesAndTags(ct)}
+
+          <div class="or-small or-muted or-section-label">Messages <span>(optional: write your own and just tag the outcome, or let HollaBuddy draft them)</span></div>
           <div class="or-generate">
             <input class="form-input" placeholder="Optional: anything to steer the messages (e.g. mention I'm relocating to Austin)" data-instruction="${esc(ct.id)}" maxlength="500" value="${esc((seq && seq.instruction) || "")}">
             <button type="button" class="btn btn-primary btn-sm" data-action="generate" data-contact="${esc(ct.id)}" data-busy-key="${esc(genKey)}" ${["bounced", "opted_out"].includes(ct.status) ? "disabled" : ""}>
@@ -532,8 +551,26 @@
             </button>
           </div>
 
-          ${seq ? renderReview(seq) + steps.map((s) => renderStep(ct, s)).join("") + renderReplies(ct) : ""}
+          ${seq ? renderReview(seq) + steps.map((s) => renderStep(ct, s)).join("") : ""}
+          ${renderReplies(ct)}
         </div>` : ""}
+      </div>`;
+  }
+
+  function renderNotesAndTags(ct) {
+    const tags = ct.tags || [];
+    const custom = tags.filter((t) => !OUTCOME_TAGS[t]);
+    return `
+      <div class="or-notes">
+        <label class="or-field"><span>Context about ${esc(ct.first_name || "them")} <span class="or-muted">(used when writing messages)</span></span>
+          <textarea class="form-input" rows="2" maxlength="1500" data-notes-input="${esc(ct.id)}" placeholder="How you know them, what they work on, who referred you, what you talked about...">${esc(ct.notes || "")}</textarea></label>
+        <button type="button" class="btn btn-ghost-sm" data-action="save-notes" data-contact="${esc(ct.id)}" data-busy-key="notes-${esc(ct.id)}"><i class="fa-solid fa-floppy-disk"></i> Save context</button>
+      </div>
+      <div class="or-tags">
+        <span class="or-small or-muted">Outcome:</span>
+        ${Object.entries(OUTCOME_TAGS).map(([k, v]) => `<button type="button" class="or-tag ${tags.includes(k) ? "is-on" : ""} ${CONVERTED.includes(k) ? "or-tag-win" : ""}" data-action="toggle-tag" data-contact="${esc(ct.id)}" data-tag="${esc(k)}" aria-pressed="${tags.includes(k)}">${esc(v)}</button>`).join("")}
+        ${custom.map((t) => `<button type="button" class="or-tag is-on" data-action="toggle-tag" data-contact="${esc(ct.id)}" data-tag="${esc(t)}" title="Remove tag">${esc(t)} <i class="fa-solid fa-xmark"></i></button>`).join("")}
+        <input class="form-input or-tag-input" data-tag-input="${esc(ct.id)}" placeholder="+ own tag" maxlength="30">
       </div>`;
   }
 
@@ -601,7 +638,7 @@
               <pre>${esc(r.suggested_response)}</pre>
               <button type="button" class="btn btn-secondary btn-sm" data-action="copy-text" data-text="${esc(r.suggested_response)}"><i class="fa-regular fa-copy"></i> Copy</button></details>` : ""}
           </div>`).join("")}
-        <textarea class="form-input" rows="3" placeholder="Got a reply? Paste it here. Follow-ups to this person stop, and HollaBuddy drafts your answer." data-reply-input="${esc(ct.id)}"></textarea>
+        <textarea class="form-input" rows="3" placeholder="Got a reply? Paste it, or write what they said in your own words (e.g. 'Call on Friday, she'll refer me to the hiring manager'). Follow-ups stop and HollaBuddy suggests your answer." data-reply-input="${esc(ct.id)}"></textarea>
         <button type="button" class="btn btn-secondary btn-sm" data-action="log-reply" data-contact="${esc(ct.id)}" data-busy-key="${esc(key)}"><i class="fa-solid fa-reply"></i> Log reply</button>
       </div>`;
   }
@@ -853,6 +890,14 @@
         const status = document.querySelector(`[data-email-status="${CSS.escape(contactId)}"]`).value;
         return run(`email-${contactId}`, async () => saveEmail(contactId, email, status));
       }
+      case "save-notes":
+        return run(`notes-${contactId}`, async () => {
+          const box = document.querySelector(`[data-notes-input="${CSS.escape(contactId)}"]`);
+          applyResponse(await api(`${campaignPath()}/contacts/${contactId}`, { method: "PATCH", body: { notes: box ? box.value : "" } }));
+          toast("Context saved. It's used the next time messages are written.", "success");
+        });
+      case "toggle-tag":
+        return saveTags(contactId, (tags) => tags.includes(el.dataset.tag) ? tags.filter((t) => t !== el.dataset.tag) : [...tags, el.dataset.tag]);
       case "paste-list":
         return run("paste-list", async () => {
           const lines = ($("or-paste-list").value || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -926,6 +971,25 @@
     return undefined;
   }
 
+  async function saveTags(contactId, change) {
+    const ct = (state.current.contacts || []).find((x) => x.id === contactId);
+    if (!ct) return;
+    const tags = change([...(ct.tags || [])]);
+    await run(`tags-${contactId}`, async () => {
+      applyResponse(await api(`${campaignPath()}/contacts/${contactId}`, { method: "PATCH", body: { tags } }));
+      loadStats();
+    });
+  }
+
+  function onKeydown(e) {
+    const el = e.target;
+    if (e.key === "Enter" && el.dataset && el.dataset.tagInput) {
+      e.preventDefault();
+      const v = el.value.trim();
+      if (v) saveTags(el.dataset.tagInput, (tags) => [...tags, v]);
+    }
+  }
+
   function onInput(e) {
     const el = e.target;
     if (el.matches && el.matches("textarea[data-field='body'][maxlength='300']")) {
@@ -973,6 +1037,7 @@
     tab.addEventListener("click", onClick);
     tab.addEventListener("change", onChange);
     tab.addEventListener("input", onInput);
+    tab.addEventListener("keydown", onKeydown);
     tab.addEventListener("submit", onSubmit);
     $("or-start-btn")?.addEventListener("click", () => {
       const key = $("or-job-select").value;

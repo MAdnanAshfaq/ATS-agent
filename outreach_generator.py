@@ -256,6 +256,15 @@ def _fallback_sequence(campaign: dict, contact: dict, candidate: dict) -> dict:
             "linkedin_note": li[:LINKEDIN_MAX_CHARS], "grounding": [], "source": "rules"}
 
 
+def _person_block(contact: dict) -> str:
+    notes = (contact.get("notes") or "").strip()
+    if not notes:
+        return ""
+    return (f"\nWHAT THE CANDIDATE KNOWS ABOUT {contact.get('full_name') or 'THIS PERSON'} (their own notes; true):\n"
+            f"{notes[:1500]}\nUse what helps (how they're connected, what this person works on) in email 1, "
+            "in plain words. Don't add to it or exaggerate it.\n")
+
+
 def _generate_raw(campaign: dict, contact: dict, candidate: dict, master: dict, instruction: str) -> dict:
     persona = contact.get("persona") or "hiring_manager"
     from system_knowledge import brief as _brief
@@ -266,7 +275,7 @@ Write a short cold-outreach sequence from {candidate.get('name') or 'the candida
 Goal: a reply that leads to an interview. The reader is busy and gets many of these.
 
 {_context_block(campaign)}
-
+{_person_block(contact)}
 CANDIDATE (background only; result claims must come from the proofs above):
 Summary: {(master.get('summary') or '')[:600]}
 Skills: {', '.join(s for s in (master.get('skills') or []) if isinstance(s, str))[:400]}
@@ -454,6 +463,8 @@ def mark_step(contact: dict, step_id: str, action: str) -> dict:
             if prev and prev["status"] == "draft":
                 raise ValueError("Send the earlier email first (or skip it).")
         step["status"], step["sent_at"] = "sent", _iso(_now())
+        from outreach_context import add_tag
+        add_tag(contact, "contacted")
         if contact.get("status") == "new":
             contact["status"] = "active"
     elif action == "skip":
@@ -594,6 +605,13 @@ def apply_reply(campaign: dict, contact: dict, text: str, analysis: dict) -> dic
         contact["status"] = "opted_out"
     elif cls != "auto_reply":
         contact["status"] = "replied"
+    if cls not in ("auto_reply", "bounce"):
+        from outreach_context import add_tag
+        add_tag(contact, "replied")
+        if cls == "referral":
+            add_tag(contact, "referred")
+        elif cls == "not_interested":
+            add_tag(contact, "not_interested")
     if cls not in ("auto_reply", "bounce", "opt_out") and campaign.get("status") in ("draft", "active"):
         campaign["status"] = "replied"
     return entry
@@ -605,24 +623,35 @@ POSITIVE = ("interested", "referral", "redirect")
 
 
 def stats(campaigns: list[dict]) -> dict:
-    """Reply rates overall and per persona, for people who were actually contacted."""
+    """Reply and conversion rates overall and per persona, for people actually contacted
+    (sent from here, or tagged Contacted/Replied by hand)."""
+    from outreach_context import CONVERTED_TAGS
     rows: dict[str, dict] = {}
-    total = {"contacted": 0, "replied": 0, "positive": 0, "bounced": 0}
+    blank = {"contacted": 0, "replied": 0, "positive": 0, "bounced": 0, "converted": 0}
+    total = dict(blank)
+    tag_counts: dict[str, int] = {}
     for camp in campaigns:
         for c in camp.get("contacts") or []:
+            tags = set(c.get("tags") or [])
+            for t in tags:
+                tag_counts[t] = tag_counts.get(t, 0) + 1
             steps = (c.get("sequence") or {}).get("steps") or []
-            if not any(s.get("status") == "sent" for s in steps):
-                continue
             replies = [r for r in c.get("replies") or [] if r.get("classification") != "auto_reply"]
-            row = rows.setdefault(c.get("persona") or "other", {"contacted": 0, "replied": 0, "positive": 0, "bounced": 0})
+            contacted = any(s.get("status") == "sent" for s in steps) or bool(tags & {"contacted", "replied"}) \
+                or bool(replies) or bool(tags & set(CONVERTED_TAGS))
+            if not contacted:
+                continue
+            row = rows.setdefault(c.get("persona") or "other", dict(blank))
             bounced = c.get("status") == "bounced" or any(r.get("classification") == "bounce" for r in replies)
-            replied = any(r.get("classification") != "bounce" for r in replies)
-            positive = any(r.get("classification") in POSITIVE for r in replies)
+            replied = any(r.get("classification") != "bounce" for r in replies) or "replied" in tags
+            positive = any(r.get("classification") in POSITIVE for r in replies) or bool(tags & set(CONVERTED_TAGS))
+            converted = bool(tags & set(CONVERTED_TAGS))
             for bucket in (row, total):
                 bucket["contacted"] += 1
                 bucket["replied"] += int(replied)
                 bucket["positive"] += int(positive)
                 bucket["bounced"] += int(bounced)
+                bucket["converted"] += int(converted)
 
     def rate(b):
         delivered = b["contacted"] - b["bounced"]
@@ -632,4 +661,5 @@ def stats(campaigns: list[dict]) -> dict:
         "total": {**total, "reply_rate": rate(total)},
         "by_persona": {k: {**v, "reply_rate": rate(v)} for k, v in rows.items()},
         "interviewing": sum(1 for c in campaigns if c.get("status") == "interviewing"),
+        "tags": tag_counts,
     }

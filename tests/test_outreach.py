@@ -349,6 +349,59 @@ class TestRoutes(unittest.TestCase):
         self.assertEqual(pat["status"], "new")
         self.assertEqual(pat["sequence"]["steps"][0]["status"], "draft")   # starts over for the new address
 
+    def test_manual_flow_context_tags_and_reply(self):
+        """Hybrid use: paste a person with context, write your own email, tag the outcome."""
+        c = self.client
+        key = c.post("/api/outreach/campaigns", json={"job_key": "run_20260101_120000"}).get_json()["campaign"]["job_key"]
+        r = c.post(f"/api/outreach/campaigns/{key}/contacts", json={
+            "full_name": "Sam Lee", "title": "Engineering Manager", "email": "sam@northwind.com",
+            "email_status": "verified", "notes": "Met at PyCon 2024. Leads the data platform team."})
+        sam = r.get_json()["campaign"]["contacts"][0]
+        self.assertIn("PyCon", sam["notes"])
+        self.assertEqual(sam["tags"], [])
+
+        # Context reaches the writer, and its numbers count as grounded.
+        from outreach_generator import _person_block
+        self.assertIn("Leads the data platform team", _person_block(sam))
+
+        # Contacted by hand (no generated messages): counts in results.
+        r = c.patch(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}", json={"tags": ["contacted"]})
+        self.assertEqual(r.get_json()["campaign"]["contacts"][0]["tags"], ["contacted"])
+        st = c.get("/api/outreach/stats").get_json()["stats"]
+        self.assertEqual(st["total"]["contacted"], 1)
+
+        # Reply written in their own words, without any generated sequence.
+        r = c.post(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}/replies",
+                   json={"text": "Yes, happy to chat on Friday."})
+        ct = r.get_json()["campaign"]["contacts"][0]
+        self.assertEqual(ct["status"], "replied")
+        self.assertIn("replied", ct["tags"])
+
+        # Converted: interview tag (plus a custom one) moves the job to Interviewing.
+        r = c.patch(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}",
+                    json={"tags": ["contacted", "replied", "Interview", "warm intro"]})
+        body = r.get_json()
+        self.assertEqual(body["campaign"]["contacts"][0]["tags"], ["contacted", "replied", "interview", "warm intro"])
+        self.assertEqual(body["campaign"]["status"], "interviewing")
+        self.assertEqual(body["summary"]["converted"], 1)
+        st = c.get("/api/outreach/stats").get_json()["stats"]
+        self.assertEqual(st["total"]["converted"], 1)
+        self.assertEqual(st["tags"]["interview"], 1)
+
+    def test_manual_tag_stops_followups(self):
+        c = self.client
+        key = c.post("/api/outreach/campaigns", json={"job_key": "run_20260101_120000"}).get_json()["campaign"]["job_key"]
+        sam = c.post(f"/api/outreach/campaigns/{key}/contacts", json={
+            "full_name": "Sam Lee", "email": "sam@northwind.com", "email_status": "verified"}).get_json()["campaign"]["contacts"][0]
+        seq = c.post(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}/generate", json={}).get_json()["campaign"]["contacts"][0]["sequence"]
+        r = c.patch(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}/steps/{seq['steps'][0]['id']}", json={"action": "sent"})
+        self.assertIn("contacted", r.get_json()["campaign"]["contacts"][0]["tags"])
+        r = c.patch(f"/api/outreach/campaigns/{key}/contacts/{sam['id']}", json={"tags": ["contacted", "replied"]})
+        ct = r.get_json()["campaign"]["contacts"][0]
+        self.assertEqual(ct["status"], "replied")
+        self.assertFalse([s for s in ct["sequence"]["steps"] if s["status"] == "draft"])
+        self.assertEqual(c.get("/api/outreach/due").get_json()["items"], [])
+
     def test_bad_keys_and_missing(self):
         self.assertEqual(self.client.post("/api/outreach/campaigns", json={"job_key": "../etc"}).status_code, 400)
         self.assertEqual(self.client.post("/api/outreach/campaigns", json={"job_key": "run_missing"}).status_code, 404)

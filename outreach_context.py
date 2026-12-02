@@ -380,6 +380,34 @@ def normalize_email_status(value: str) -> str:
     return "unknown"
 
 
+# Outcome tags the candidate sets by hand (plus any short custom tag).
+OUTCOME_TAGS = {
+    "contacted": "Contacted", "replied": "Replied", "call": "Call booked", "referred": "Referred",
+    "interview": "Interview", "offer": "Offer", "not_interested": "Not interested",
+}
+CONVERTED_TAGS = ("call", "referred", "interview", "offer")
+
+
+def normalize_tags(tags) -> list[str]:
+    """Known tag keys stay as keys; custom tags are kept as short plain text."""
+    if isinstance(tags, str):
+        tags = [t for t in tags.split(",")]
+    out: list[str] = []
+    labels = {v.lower(): k for k, v in OUTCOME_TAGS.items()}
+    for t in tags or []:
+        t = _norm(str(t))[:30]
+        if not t:
+            continue
+        key = t if t in OUTCOME_TAGS else labels.get(t.lower(), t)
+        if key.lower() not in {x.lower() for x in out}:
+            out.append(key)
+    return out[:12]
+
+
+def add_tag(contact: dict, tag: str) -> None:
+    contact["tags"] = normalize_tags(list(contact.get("tags") or []) + [tag])
+
+
 def make_contact(data: dict, source: str = "manual") -> dict:
     """Validate and normalise one contact. Raises ValueError on bad input."""
     first = _norm(data.get("first_name"))
@@ -413,7 +441,8 @@ def make_contact(data: dict, source: str = "manual") -> dict:
         "company": _norm(data.get("company")),
         "source": source,
         "status": "new",
-        "notes": _norm(data.get("notes"))[:1000],
+        "notes": str(data.get("notes") or "").strip()[:1500],
+        "tags": normalize_tags(data.get("tags")),
         "sequence": None,
         "replies": [],
     }

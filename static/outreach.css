@@ -213,3 +213,23 @@
 .or-hooks { border-top: 1px dashed var(--border-base); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .or-hooks ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--t1); display: flex; flex-direction: column; gap: 4px; }
 .or-card[hidden] { display: none; }
+
+/* Context + outcome tags (manual tracking) */
+.or-chip-converted { background: var(--ok-dim); border-color: var(--ok-border); color: var(--ok); }
+.or-chip-tag { background: var(--surface-inset); }
+.or-win { color: var(--ok); font-weight: 600; }
+.or-notes { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.or-notes .or-field { width: 100%; }
+.or-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.or-tag {
+  font: inherit; font-size: 12px; padding: 3px 10px; border-radius: var(--r-pill); cursor: pointer;
+  background: transparent; color: var(--t1); border: 1px dashed var(--border-base);
+}
+.or-tag:hover { border-color: var(--accent-border); color: var(--t0); }
+.or-tag.is-on { border-style: solid; background: var(--surface-active); color: var(--t0); font-weight: 600; }
+.or-tag.or-tag-win.is-on { background: var(--ok-dim); border-color: var(--ok-border); color: var(--ok); }
+.or-tag:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 1px; }
+.or-tag-input { width: 110px; padding: 3px 8px; font-size: 12px; }
+.or-section-label { margin-top: 4px; }
+.or-section-label span { font-weight: 400; }
+.or-stat-tags { margin-top: 8px; }
