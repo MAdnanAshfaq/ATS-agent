@@ -2711,7 +2711,7 @@ def download_file(filepath):
                 if gen_docx and os.path.exists(gen_docx):
                     if is_pdf_req:
                         from resume_builder import convert_to_pdf
-                        pdf_res = convert_to_pdf(gen_docx)
+                        pdf_res = convert_to_pdf(gen_docx, resume_dict=resume_dict)
                         if not pdf_res or not os.path.exists(pdf_res):
                             try:
                                 from resume_html import docx_to_html, generate_pdf_from_html
@@ -3677,7 +3677,7 @@ def api_editor_export_pdf():
                 rol = resume_obj.get("target_role") or "Resume"
                 fallback_docx = build_resume_docx(resume_obj, comp, rol, output_dir=str(tmp_pdf_dir))
                 if fallback_docx:
-                    fallback_pdf = convert_to_pdf(fallback_docx)
+                    fallback_pdf = convert_to_pdf(fallback_docx, resume_dict=resume_obj, force_refresh=True)
                     if fallback_pdf and os.path.exists(fallback_pdf) and os.path.getsize(fallback_pdf) > 1000:
                         output_pdf_path = Path(fallback_pdf)
                         success = True

@@ -687,6 +687,18 @@ def convert_to_pdf(
         sanitize_pdf_metadata(pdf_path, candidate_name=candidate_name, role=role)
         return pdf_path
 
+    # ── Attempt 4: no browser at all (Chromium missing, hung or out of memory on the host) ──
+    try:
+        from resume_pdf_fallback import render_resume_pdf, render_docx_pdf
+        ok = (resume_dict and render_resume_pdf(resume_dict, pdf_path, role=role)) \
+            or render_docx_pdf(doc_path, pdf_path)
+        if ok:
+            sanitize_pdf_metadata(pdf_path, candidate_name=candidate_name, role=role)
+            print(f"[PDF] [OK] Converted without a browser (fallback renderer): {pdf_path}")
+            return pdf_path
+    except Exception as e:
+        print(f"[PDF] Fallback renderer note: {e}")
+
     return ""
 
 
