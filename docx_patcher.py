@@ -232,13 +232,16 @@ def patch_docx_with_rewritten_resume(
     if output_dir is None:
         output_dir = os.path.join(os.path.dirname(__file__), "output")
 
-    folder_name = f"{slugify(company)}_{slugify(role)}"[:80]
+    # Name files after the plain job title: a note like "(Acme equivalent)" belongs nowhere in a filename.
+    from scraper import clean_role_title
+    name_role = clean_role_title(role or "", company or "") or role or "Resume"
+    folder_name = f"{slugify(company)}_{slugify(name_role)}"[:80]
     folder_path = Path(output_dir) / folder_name
     folder_path.mkdir(parents=True, exist_ok=True)
 
     # Derive candidate name for file
-    name = rewritten_resume.get("name", "Resume").replace(" ", "_")
-    out_filename = f"{name}_{slugify(company)}_{slugify(role)}.docx"
+    name = slugify(rewritten_resume.get("name") or "Resume")
+    out_filename = f"{name}_{slugify(company)}_{slugify(name_role)}"[:120] + ".docx"
     out_path = folder_path / out_filename
 
     # Copy original to output (we edit the copy)

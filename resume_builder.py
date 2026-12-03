@@ -66,7 +66,9 @@ def build_resume_docx(
     if output_dir is None:
         output_dir = os.path.join(os.path.dirname(__file__), "output")
     
-    folder_name = f"{slugify(company)}_{slugify(role)}"[:80]
+    from scraper import clean_role_title
+    name_role = clean_role_title(role or "", company or "") or role or "Resume"
+    folder_name = f"{slugify(company)}_{slugify(name_role)}"[:80]
     folder_path = Path(output_dir) / folder_name
     folder_path.mkdir(parents=True, exist_ok=True)
     

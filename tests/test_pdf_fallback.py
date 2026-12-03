@@ -55,5 +55,26 @@ class TestPdfWithoutBrowser(unittest.TestCase):
             self.assertIn(r["name"].upper(), doc.pages[0].extract_text())
 
 
+class TestFileNamesUseThePlainTitle(unittest.TestCase):
+    """A role like 'BI Analytics Engineer (Solaris Health Holdings equivalent)' leaked into file names."""
+
+    def test_parenthetical_note_is_not_in_the_file_name(self):
+        tmp = tempfile.mkdtemp()
+        r = _resume()
+        role = "BI Analytics Engineer (Solaris Health Holdings equivalent)"
+        docx = resume_builder.build_resume_docx(r, "Solaris Health Holdings", role, output_dir=tmp)
+        self.assertEqual(os.path.basename(os.path.dirname(docx)), "Solaris_Health_Holdings_BI_Analytics_Engineer")
+
+        import docx_patcher
+        orig = os.path.join(tmp, "orig.docx")
+        import shutil
+        shutil.copy2(docx, orig)
+        out = docx_patcher.patch_docx_with_rewritten_resume(
+            original_docx_path=orig, rewritten_resume=r,
+            company="Solaris Health Holdings", role=role, output_dir=tmp)
+        self.assertNotIn("equivalent", os.path.basename(out))
+        self.assertTrue(os.path.basename(out).endswith("_Solaris_Health_Holdings_BI_Analytics_Engineer.docx"))
+
+
 if __name__ == "__main__":
     unittest.main()
