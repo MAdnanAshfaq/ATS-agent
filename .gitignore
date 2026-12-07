@@ -111,3 +111,6 @@ skills-lock.json
 
 # Per-job keyword cache (file fallback when no database)
 data/jd_keyword_cache.json
+
+# Runtime ATS learning state (seeded from data/ats_learned_domains.json)
+data/ats_learned_state.json

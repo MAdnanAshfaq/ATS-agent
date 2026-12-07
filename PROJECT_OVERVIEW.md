@@ -35,7 +35,7 @@ graph TD
 
 | Traditional Job Hunting Challenge | How ATS Agent Solves It |
 | :--- | :--- |
-| **Manual Tailoring Takes 45+ Minutes Per Job** | Full analysis, tailoring, document generation, and Q&A completed in **under 15 seconds**. |
+| **Manual Tailoring Takes 45+ Minutes Per Job** | Analysis, tailoring, document generation and Q&A in one run, usually **2 to 5 minutes**. The keyword score is measured on the delivered file and is never a promise of interviews; the candidate's real evidence is kept on the page. |
 | **Surface Keyword Stuffing** | Weaves tools directly into **active engineering stories** with concrete metrics instead of just dumping skills. |
 | **AI Tells & Detector Flags** | Enforces **Rules 0–16** (Human Voice, rhythmic sentence variation, eliminating cliché openers like *"Spearheaded"*). |
 | **Bot-Protected Career Portals** | Multi-frame Playwright scraper with fallback proxies effortlessly parses Greenhouse, Workday, Lever, and Ashby. |
@@ -155,7 +155,7 @@ flowchart LR
 
 1. **Truth & Non-Hallucination Mandate**: The AI is prohibited from inventing fake companies, unearned degrees, or fabricated certifications.
 2. **Zero Data Leakage**: All logs and resume profiles remain strictly local on the user's workspace.
-3. **Multi-Key API Failover**: Automatic seamless switching between primary and secondary Gemini API keys to guarantee uninterrupted batch processing.
+3. **Multi-Key API Failover**: Automatic seamless switching between primary and secondary Gemini API keys so batch processing keeps going when one key hits its limit.
 4. **Scraper Defense**: Adaptive rate-limiting, randomized user agents, and fallback rendering proxies to handle aggressive web application firewalls (WAFs).
 
 ---

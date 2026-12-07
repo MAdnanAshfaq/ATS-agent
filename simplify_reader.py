@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Optional
 from dotenv import load_dotenv
 
+from user_secrets import user_setting
+
 # ─── Paths & Dynamic Discovery ───────────────────────────────────────────────
 
 BASE_DIR = Path(__file__).parent
@@ -47,7 +49,7 @@ def find_simplify_installation() -> dict:
 
     chrome_data = get_chrome_user_data_dir()
     env_profile = os.getenv("SIMPLIFY_PROFILE", "").strip()
-    env_email = os.getenv("SIMPLIFY_EMAIL", "").strip().lower()
+    env_email = user_setting("SIMPLIFY_EMAIL").strip().lower()
 
     if chrome_data.exists():
         # 1. Explicit profile requested in .env
@@ -160,6 +162,7 @@ def _create_temp_profile(profile_dir: Optional[str] = None) -> str:
     dst_default.mkdir(parents=True, exist_ok=True)
 
     if profile_dir and Path(profile_dir).exists():
+        src = Path(profile_dir)
         ext_settings_dst = dst_default / "Local Extension Settings" / SIMPLIFY_EXT_ID
         # If extension state was already cloned recently (< 2 hours), reuse immediately to eliminate disk copying lag
         if ext_settings_dst.exists() and (time.time() - ext_settings_dst.stat().st_mtime) < 7200:
@@ -282,8 +285,8 @@ async def read_simplify_score(job_url: str, company: str = "", role: str = "", f
             return cached
 
     load_dotenv()
-    email = os.getenv("SIMPLIFY_EMAIL", "")
-    password = os.getenv("SIMPLIFY_PASSWORD", "")
+    email = user_setting("SIMPLIFY_EMAIL")
+    password = user_setting("SIMPLIFY_PASSWORD")
 
     installation = find_simplify_installation()
     if installation.get("error") or not installation.get("ext_path"):

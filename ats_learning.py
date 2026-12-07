@@ -17,10 +17,13 @@ from urllib.parse import urlparse
 
 logger = logging.getLogger("ats_learning")
 
-# ATS_LEARNED_DATA_FILE lets tests (or alternate deployments) point the learning
-# store somewhere other than the tracked seed file in data/.
+# The tracked seed (data/ats_learned_domains.json) is read-only: what the app
+# learns at runtime is written to an untracked state file that starts as a copy
+# of the seed, so running the app never leaves changes in the repository.
+# ATS_LEARNED_DATA_FILE lets tests (or alternate deployments) point it elsewhere.
+SEED_DATA_FILE = os.path.join(os.path.dirname(__file__), "data", "ats_learned_domains.json")
 LEARNED_DATA_FILE = os.environ.get("ATS_LEARNED_DATA_FILE") or os.path.join(
-    os.path.dirname(__file__), "data", "ats_learned_domains.json"
+    os.path.dirname(__file__), "data", "ats_learned_state.json"
 )
 _LOCK = threading.Lock()
 
@@ -59,10 +62,11 @@ def _load_data() -> Dict[str, Any]:
         },
         "platform_audits": {},
     }
-    if not os.path.exists(LEARNED_DATA_FILE):
+    source = LEARNED_DATA_FILE if os.path.exists(LEARNED_DATA_FILE) else SEED_DATA_FILE
+    if not os.path.exists(source):
         return default_structure
     try:
-        with open(LEARNED_DATA_FILE, "r", encoding="utf-8") as f:
+        with open(source, "r", encoding="utf-8") as f:
             data = json.load(f)
             if "domains" not in data:
                 data["domains"] = {}

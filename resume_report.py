@@ -208,10 +208,24 @@ def build_resume_report(
             f"Must-have keyword(s) only in Skills, not in any bullet or the summary: {', '.join(must_not_in_bullets)}.")
     nice_skills_only = [k for k in nice if k not in missing and not keyword_present(k, prose)]
     theme_gaps = rr.missing_themes(resume, themes)
-    if theme_gaps:
+    # A theme nothing in the master shows (mentoring, people leadership...) cannot be
+    # written in without inventing it: the candidate decides, the pipeline does not.
+    unbacked_themes = set(rr.unsupported_themes(base, themes, confirmed_text)) if base else set()
+    fixable_gaps = [t for t in theme_gaps if t not in unbacked_themes]
+    ask_gaps = [t for t in theme_gaps if t in unbacked_themes]
+    if fixable_gaps:
         add("warning", "core_themes", "pipeline",
             "Core responsibilities of this job not shown in the summary or the two most recent roles: "
-            + "; ".join(theme_gaps) + ".")
+            + "; ".join(fixable_gaps) + ".")
+    if ask_gaps:
+        add("info", "core_themes", "you",
+            "The job stresses " + "; ".join(ask_gaps) + ", which your master resume does not show. It was not "
+            "written in. If you have done this work, tell HollaBuddy or add it to your master resume.")
+    show_in_work = [k for k in (tiers.get("show_in_work") or []) if k in missing]
+    if show_in_work:
+        add("info", "keywords", "you",
+            "Job practices not in your resume's words: " + ", ".join(show_in_work) + ". They were not forced into "
+            "lines; use the job's term where your real work does it (or tell HollaBuddy which line does).")
     summary_kws = [k for k in keywords if keyword_present(k, str(resume.get("summary") or ""))]
     if len(summary_kws) > rr.MAX_SUMMARY_KEYWORDS:
         add("warning", "keyword_stuffing", "pipeline",
@@ -267,6 +281,10 @@ def build_resume_report(
         add("warning", "grounding", "pipeline",
             f"Real numbers from your master resume at {dn['company']} were dropped ({', '.join(dn['numbers'])}). "
             f"Put them back in the matching bullets: " + " | ".join(b[:110] for b in dn["bullets"][:3]))
+    for db in (rr.dropped_master_bullets(base, resume) if base else []):
+        add("warning", "grounding", "pipeline",
+            f"At {db['company']}, {len(db['bullets'])} of your own bullet(s) no longer show up anywhere, so their "
+            f"evidence is gone. Bring back their real work: " + " | ".join(b[:110] for b in db["bullets"][:3]))
     copied = rr.copied_jd_phrases(resume, rr.jd_core_text(jd_text, company), base) if jd_text else []
     for cp in copied:
         add("warning", "copied_jd", "pipeline",
@@ -433,7 +451,11 @@ def build_resume_report(
     added = keywords_added_beyond(base, resume_json_text(resume), keywords) if base_resume else []
     blockers = [f for f in uniq if f["severity"] == "blocker"]
     pipeline_fixable = [f for f in uniq if f["fix"] == "pipeline"]
-    if blockers:
+    # Lost real evidence, invented-looking claims and keyword stuffing are what make
+    # a recruiter reject a resume that passed the ATS scan: never call that "ready".
+    serious = [f for f in pipeline_fixable
+               if f["category"] in ("grounding", "credibility", "keyword_stuffing", "copied_jd", "new_claims")]
+    if blockers or serious:
         verdict = "needs_fixes"
     elif pipeline_fixable:
         verdict = "ready_with_minor_issues"

@@ -412,7 +412,7 @@ def run(resume: dict, master: dict, *, jd_text: str, role: str, company: str, ke
         if q["line"][:60] not in have:
             summary["needs_you"].append({"severity": "medium", "where": q["where"], "problem": q["kind"], "ask": q["ask"]})
     a = summary["after"]
-    log(f"Recruiter verdict: fit {a['fit_score']}, ATS {a['ats_score']}, interview chance {a['interview_probability']}%. "
+    log(f"Recruiter verdict: fit {a['fit_score']}, ATS {a['ats_score']}. "
         f"{len(applied)} fixed, {len(summary['remaining'])} left, {len(summary['needs_you'])} need your input.",
         "success" if not summary["remaining"] else "warning")
     return fixed, summary

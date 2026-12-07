@@ -38,7 +38,13 @@ GENERIC_FILLER_WORDS = {
     "architecture", "teams", "player", "communication", "skills", "ability",
     "strong", "great", "good", "well", "experience", "candidate", "position", "job",
     "opportunity", "company", "including", "required", "preferred", "bonus", "etc",
-    "scalable", "robust", "innovative", "transformative", "groundbreaking", "seamless"
+    "scalable", "robust", "innovative", "transformative", "groundbreaking", "seamless",
+    # Adjectives that open requirement lines ("Solid grounding in ...") and job-board
+    # page labels ("BETA", "Signals"): ordinary words, never skills to list.
+    "solid", "excellent", "proven", "deep", "hands-on", "familiarity", "proficiency", "proficient",
+    "expertise", "exposure", "passion", "passionate", "self-starter", "detail-oriented", "motivated",
+    "beta", "signals", "new", "featured", "promoted", "urgent", "remote", "hybrid", "onsite", "on-site",
+    "full time", "full-time", "part time", "part-time", "contract", "apply", "save", "hide", "report",
 }
 
 def _flatten_resume_text(resume: dict) -> str:
@@ -381,7 +387,8 @@ def _resume_fingerprint(base_resume: dict) -> str:
 
 def _result_from_keywords(payload: dict, jd_text: str, base_resume: dict, soft: dict | None = None) -> dict:
     """Deterministic analysis from a stored keyword list: same JD + same resume = same result."""
-    scored = _keyword_result(payload.get("keywords") or [], jd_text, base_resume)
+    keywords = [k for k in (payload.get("keywords") or []) if str(k).strip().lower() not in GENERIC_FILLER_WORDS]
+    scored = _keyword_result(keywords, jd_text, base_resume)
     matching, missing = scored["matching_keywords"], scored["missing_keywords"]
     exps = base_resume.get("experience") or []
     cand_title = (exps[0].get("title") or exps[0].get("role") or "") if exps and isinstance(exps[0], dict) else ""

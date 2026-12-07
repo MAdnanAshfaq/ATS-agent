@@ -25,6 +25,7 @@ MAX_NUMBERS_PER_BULLET = 2
 MAX_NEW_NUMERIC_CLAIMS = 3        # invented metrics are the easiest bluff to catch in an interview
 MAX_THEMES = 6
 MAX_SUMMARY_KEYWORDS = 5          # job keywords in the summary; more reads as a tool list
+MAX_FORCED_CONCEPTS = 2           # job practices the master never names that must still appear verbatim
 
 
 # ── Keyword tiers: must-have vs nice-to-have ──────────────────────────────────
@@ -98,17 +99,23 @@ def split_keyword_tiers(keywords: Iterable[Any], jd_text: str, master_text: str 
     run), job TOOLS they have never shown move out of must_have: they go in
     Skills (ATS scanners read it) but never into a bullet or the summary, where
     a recruiter reads them as padding and an interviewer will probe them.
-    Concepts ("data modeling", "stakeholder management") stay: re-wording real
-    work in the job's vocabulary is not a new claim. Credentials the candidate
-    does not list (PMP, RN licence) are never added anywhere.
+    Concepts ("data modeling", "stakeholder management") are re-wordings of real
+    work, not new claims, but forcing every one of them verbatim into bullets is
+    what makes a resume read as written for a bot ("established CI pipelines,
+    metric governance and clear documentation"). So only the
+    MAX_FORCED_CONCEPTS concepts the job stresses most stay must-have; the other
+    unshown concepts go to `show_in_work`: used in the job's words only where a
+    real bullet does that work, never forced and never listed in Skills.
+    Credentials the candidate does not list (PMP, RN licence) are never added.
 
     Extra keys: unconfirmed_tools (all job tools they have not shown),
-    skills_only (the required ones among them), unheld_credentials."""
+    skills_only (the required ones among them), unheld_credentials, show_in_work."""
     tiers = _split_required(keywords, jd_text, master_text)
     evidence = "\n".join(t for t in (master_text, confirmed_text) if t)
-    tiers.update({"unconfirmed_tools": [], "skills_only": [], "unheld_credentials": []})
+    tiers.update({"unconfirmed_tools": [], "skills_only": [], "unheld_credentials": [], "show_in_work": []})
     if not evidence.strip():
         return tiers
+    unshown_concepts = []
     for k in tiers["must_have"] + tiers["nice_to_have"]:
         if keyword_present(k, evidence, allow_aliases=True):
             continue
@@ -116,10 +123,20 @@ def split_keyword_tiers(keywords: Iterable[Any], jd_text: str, master_text: str 
             tiers["unheld_credentials"].append(k)
         elif is_tool_keyword(k):
             tiers["unconfirmed_tools"].append(k)
+        else:
+            unshown_concepts.append(k)
     held_back = set(tiers["unheld_credentials"])
     tiers["skills_only"] = [k for k in tiers["must_have"] if k in tiers["unconfirmed_tools"]]
-    tiers["must_have"] = [k for k in tiers["must_have"] if k not in held_back and k not in tiers["skills_only"]]
-    tiers["nice_to_have"] = [k for k in tiers["nice_to_have"] if k not in held_back] + tiers["skills_only"]
+    must_concepts = [k for k in tiers["must_have"] if k in unshown_concepts]
+    if len(must_concepts) > MAX_FORCED_CONCEPTS:
+        stress = {k: sum(1 for s, nice in _jd_lines(jd_text) if not nice and keyword_present(k, s)) for k in must_concepts}
+        ranked = sorted(must_concepts, key=lambda k: (-stress[k], must_concepts.index(k)))
+        tiers["show_in_work"] = ranked[MAX_FORCED_CONCEPTS:]
+    soft = set(tiers["show_in_work"]) | {k for k in tiers["nice_to_have"] if k in unshown_concepts}
+    tiers["show_in_work"] = [k for k in tiers["must_have"] + tiers["nice_to_have"] if k in soft]
+    tiers["must_have"] = [k for k in tiers["must_have"]
+                          if k not in held_back and k not in tiers["skills_only"] and k not in soft]
+    tiers["nice_to_have"] = [k for k in tiers["nice_to_have"] if k not in held_back and k not in soft] + tiers["skills_only"]
     return tiers
 
 
@@ -133,7 +150,7 @@ _CONCEPT_WORDS = re.compile(
     r"troubleshooting|monitoring|observability|lineage|cataloging|ingestion|transformation|processing|mining|"
     r"methodolog\w*|practices?|principles|skills|experience|problem[- ]solving|ownership|cross[- ]functional)\b", re.I)
 # Acronyms naming a kind of work or system, not a product someone could not have used.
-_GENERIC_ACRONYMS = {"iac", "infrastructure as code", "etl", "elt", "ci/cd", "cicd", "api", "apis", "rest", "kpi", "kpis", "sla", "slas", "ehr", "emr",
+_GENERIC_ACRONYMS = {"iac", "infrastructure as code", "etl", "elt", "ci/cd", "cicd", "ci", "cd", "api", "apis", "rest", "kpi", "kpis", "sla", "slas", "ehr", "emr",
                      "crm", "erp", "bi", "qa", "ux", "ui", "saas", "b2b", "b2c", "okr", "okrs", "ml", "ai", "nlp",
                      "oop", "sdlc", "mvp", "roi", "p&l", "seo", "sem", "hris", "ats", "pos", "olap", "oltp", "cdc"}
 # Products usually written in lowercase, which the capital-letter test would miss.
@@ -167,7 +184,13 @@ def is_tool_keyword(keyword: str) -> bool:
     if low in _LOWERCASE_TOOLS or low in _SYN_INDEX and not _CONCEPT_WORDS.search(k):
         return True
     if _CONCEPT_WORDS.search(k):
-        return False
+        # A practice is named by its head (last) word: "data modeling", "Stakeholder
+        # Management". A capitalised name whose head is not a practice word is a
+        # product or protocol even if it contains one ("Model Context Protocol
+        # servers"), and claiming it needs evidence like any tool.
+        words = re.findall(r"[A-Za-z][\w+#.-]*", k)
+        if not (re.search(r"[A-Z]", k) and len(words) >= 2 and not _CONCEPT_WORDS.fullmatch(words[-1])):
+            return False
     return bool(re.search(r"[A-Z]|\d|[+#]|\w\.\w", k))
 
 
@@ -291,6 +314,17 @@ def theme_evidence_text(resume: dict) -> str:
     for e in [e for e in (resume.get("experience") or []) if isinstance(e, dict)][:2]:
         parts += [str(b) for b in (e.get("bullets") or [])]
     return "\n".join(parts)
+
+
+def unsupported_themes(master: dict, themes: list[str], confirmed_text: str = "") -> list[str]:
+    """Themes nothing in the candidate's history shows (e.g. mentoring for someone
+    who never mentored). The pipeline must not write these in; only the candidate
+    can say whether they did that work."""
+    if not master:
+        return []
+    text = "\n".join([resume_json_text(master), confirmed_text or ""])
+    patterns = {name: ev for name, _, ev in THEMES}
+    return [t for t in themes if t in patterns and not re.search(patterns[t], text, re.I)]
 
 
 def missing_themes(resume: dict, themes: list[str]) -> list[str]:
@@ -447,19 +481,32 @@ def dedupe_skills(skills: list[str], jd_text: str = "", keep_first: Optional[lis
     return out
 
 
-def cap_skills(skills: list[str], keywords: list[str], prose: str, limit: int = MAX_SKILLS) -> list[str]:
-    """Keep the Skills list readable: job keywords and skills used in bullets stay;
-    the least relevant master skills are dropped from the end first."""
+def cap_skills(skills: list[str], keywords: list[str], prose: str, limit: int = MAX_SKILLS,
+               master: Optional[dict] = None, protected: Optional[list[str]] = None) -> list[str]:
+    """Keep the Skills list readable and believable. Always kept: job keywords the
+    candidate's work backs, and `protected` required job tools the ATS scan must
+    find. Then the candidate's own skills (used in bullets or in their master
+    Skills), and only then optional job keywords nothing backs. Dropping the
+    candidate's real skills to make room for unbacked job terms reads as padding."""
     if len(skills) <= limit:
         return skills
-    # A skill that carries a job keyword ("HR data governance" for "data governance",
-    # "CI/CD" for "CI") is what the ATS scan finds, so it always stays.
-    keep = [s for s in skills if any(skill_keys(s) & skill_keys(k) or keyword_present(k, s) for k in keywords)
-            or keyword_present(s, prose)]
-    rest = [s for s in skills if s not in keep]
-    room = max(0, limit - len(keep))
-    kept_rest = set(rest[:room])
-    return [s for s in skills if s in keep or s in kept_rest]
+    master_keys = {k for s in ((master or {}).get("skills") or []) for k in skill_keys(str(s))}
+    prot = set(protected or [])
+
+    def rank(s: str) -> int:
+        is_kw = any(skill_keys(s) & skill_keys(k) or keyword_present(k, s) for k in keywords)
+        backed = keyword_present(s, prose) or bool(skill_keys(s) & master_keys) or (not master and is_kw)
+        if is_kw and backed:
+            return 0
+        if s in prot:
+            return 1
+        return 2 if backed else (3 if is_kw else 4)
+
+    ranks = [rank(s) for s in skills]
+    must_keep = {i for i, r in enumerate(ranks) if r <= 1}
+    rest = sorted((i for i in range(len(skills)) if i not in must_keep), key=lambda i: (ranks[i], i))
+    keep = must_keep | set(rest[:max(0, limit - len(must_keep))])
+    return [s for i, s in enumerate(skills) if i in keep]
 
 
 # ── Bullet caps and trimming ──────────────────────────────────────────────────
@@ -670,6 +717,109 @@ def ungrounded_bullets(master: dict, final: dict) -> list[dict]:
             if g < GROUNDING_MIN:
                 out.append({"company": e.get("company", ""), "bullet": b, "grounding": g})
     return out
+
+
+CARRIED_MIN = 0.5   # share of a master bullet's content words the tailored role must still show
+RESTORED_MAX_WORDS = 28   # a restored bullet stays within the bullet word cap
+
+
+def _master_units(bullet: str) -> list[str]:
+    """A master bullet that packs several sentences is several pieces of evidence;
+    each is checked (and restored) on its own."""
+    parts = [p.strip() for p in re.split(r"(?<=[.;!?])\s+(?=[A-Z])", str(bullet).strip()) if p.strip()]
+    return parts or [str(bullet).strip()]
+
+
+def _carried(master_bullet: str, role_text_words: set[str], have_numbers: set[str]) -> bool:
+    words = _content_words(master_bullet)
+    if not words:
+        return True
+    nums = {_norm_number(t) for t in _numbers_in(master_bullet)}
+    if nums and not nums <= have_numbers:
+        return False
+    return len(words & role_text_words) / len(words) >= CARRIED_MIN
+
+
+def dropped_master_bullets(master: dict, final: dict) -> list[dict]:
+    """Master bullets whose work no longer shows anywhere in the tailored role:
+    the rewrite dropped real evidence (a system, a result, a number) instead of
+    converting it. Recruiters judge on that evidence; keywords do not replace it."""
+    out = []
+    for e, mb in _role_pairs(master or {}, final):
+        bl = [str(b) for b in (e.get("bullets") or [])]
+        words = set().union(*[_content_words(b) for b in bl]) if bl else set()
+        nums = {_norm_number(t) for b in bl for t in _numbers_in(b)}
+        lost = [u for b in mb for u in _master_units(b) if not _carried(u, words, nums)]
+        if lost:
+            out.append({"company": e.get("company", ""), "bullets": lost})
+    return out
+
+
+def restore_dropped_master_bullets(final: dict, master: dict, must: list[str], nice: list[str],
+                                   themes: list[str]) -> tuple[dict, list[str]]:
+    """Put back the candidate's own bullets that a rewrite lost, most relevant to
+    the job first, while the role has room under its bullet cap. They are real,
+    so they are restored in the candidate's words."""
+    import json as _json
+    out = _json.loads(_json.dumps(final))
+    roles = [e for e in (out.get("experience") or []) if isinstance(e, dict)]
+    m_roles = [e for e in (master.get("experience") or []) if isinstance(e, dict)] if master else []
+    theme_patterns = [ev for name, _, ev in THEMES if name in (themes or [])]
+    restored = 0
+    for i, role in enumerate(roles):
+        if i >= len(m_roles):
+            break
+        mb = [str(b).strip() for b in (m_roles[i].get("bullets") or []) if str(b).strip()]
+        bl = role.setdefault("bullets", [])
+        room = role_cap(i, len(mb)) - len(bl)
+        if room <= 0:
+            continue
+        words = set().union(*[_content_words(str(b)) for b in bl]) if bl else set()
+        nums = {_norm_number(t) for b in bl for t in _numbers_in(str(b))}
+        lost = []
+        for b in mb:
+            units = [u for u in _master_units(b) if not _carried(u, words, nums)]
+            units.sort(key=lambda u: -_bullet_relevance(u, must, nice, theme_patterns))
+            kept, n = [], 0
+            for u in units:   # the most relevant lost pieces of this bullet, within the word cap
+                w = len(u.split())
+                if kept and n + w > RESTORED_MAX_WORDS:
+                    continue
+                kept.append(u)
+                n += w
+            if kept:
+                text = " ".join(u if u.endswith((".", "!", "?")) else u.rstrip(";") + "." for u in kept)
+                lost.append(text)
+        lost.sort(key=lambda b: -_bullet_relevance(b, must, nice, theme_patterns))
+        for b in lost[:room]:
+            bl.append(b)
+            restored += 1
+    notes = [f"Restored {restored} of your own bullet(s) the rewrite had dropped, so your real evidence "
+             f"(systems, results, numbers) stays on the page."] if restored else []
+    return out, notes
+
+
+_YEARS = re.compile(r"\b(\d{1,2})\+?\s*(years?|yrs?)\b", re.I)
+
+
+def restore_summary_years(final: dict, master: dict) -> tuple[dict, list[str]]:
+    """Years of experience are a fixed fact: the summary states the number the
+    master resume states (or, when it states none, never more than the dates)."""
+    summary = str(final.get("summary") or "")
+    m = _YEARS.search(summary)
+    if not m or not master:
+        return final, []
+    stated = _YEARS.search(str(master.get("summary") or ""))
+    real = int(stated.group(1)) if stated else None
+    if real is None:
+        dated = career_years(master)
+        if dated is None or int(m.group(1)) <= dated + 1:
+            return final, []
+        real = dated
+    if int(m.group(1)) == real:
+        return final, []
+    new = summary[:m.start(1)] + str(real) + summary[m.end(1):]
+    return dict(final, summary=new), [f"The summary said {m.group(1)} years; your master resume says {real}. Corrected."]
 
 
 def dropped_master_numbers(master: dict, final: dict) -> list[dict]:
@@ -1755,6 +1905,8 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
         notes += n
         out, n = restore_summary_title(out, role, master)
         notes += n
+        out, n = restore_summary_years(out, master)
+        notes += n
         out, n = strip_unconfirmed_tools(out, master, unshown)
         notes += list(dict.fromkeys(n))
         out, n = repair_placeholders(out, master)
@@ -1783,7 +1935,9 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
         from ats_scoring import score_text
         cov = score_text(resume_json_text(out), keywords, jd_text)
         for req in cov.get("requirements") or []:
-            if req["met"]:
+            # Optional and company-context terms ("we pull data from HubSpot") are
+            # not requirements: listing a tool nothing backs for them is padding.
+            if req["met"] or not req.get("required"):
                 continue
             pick = next((k for k in req["terms"] if k not in unheld and is_tool_keyword(k)
                          and not is_credential_keyword(k)), None)
@@ -1799,5 +1953,6 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
             exempt=list(skills_only) + added)
         if padded:
             notes.append(f"Left {len(padded)} unbacked skill(s) out of Skills: {', '.join(padded)}.")
-    out["skills"] = cap_skills(out["skills"], keywords, resume_prose_text(out))
+    out["skills"] = cap_skills(out["skills"], keywords, resume_prose_text(out), master=master,
+                               protected=list(skills_only) + added)
     return out, notes

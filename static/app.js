@@ -1382,7 +1382,8 @@ function renderResultReport(res) {
     const mv = (k, suffix = "") => (a[k] == null ? "—" : `${a[k]}${suffix}`) +
       (b[k] != null && a[k] != null && b[k] !== a[k] ? `  (was ${b[k]}${suffix})` : "");
     stats.push(["Fit for the role", mv("fit_score"), "AI recruiter estimate"]);
-    stats.push(["Interview chance", mv("interview_probability", "%"), "AI recruiter estimate"]);
+    // No "interview chance": an LLM guess shown as a percentage reads as a promise
+    // the resume cannot keep. The fit score and the findings say what to act on.
   }
   if (stats.length) {
     const grid = el("div", "rp-stats");
@@ -5677,39 +5678,6 @@ function togglePreviewEditMode() {
   const frame = document.getElementById("resume-preview-frame");
   if (frame && frame.contentWindow && typeof frame.contentWindow.enableEditor === "function") {
     frame.contentWindow.enableEditor(state.active);
-  }
-}
-
-function updateUndoRedoButtons(undoCount, redoCount) {
-  const undoBtn = document.getElementById("preview-undo-btn");
-  const redoBtn = document.getElementById("preview-redo-btn");
-
-  if (undoBtn) {
-    undoBtn.disabled = undoCount <= 0;
-    undoBtn.style.opacity = undoCount > 0 ? "1" : "0.45";
-    undoBtn.style.color = undoCount > 0 ? "var(--cyan)" : "var(--t2)";
-    undoBtn.title = undoCount > 0 ? `Undo typing or edit (Ctrl+Z) [${undoCount} steps]` : "Undo typing or edit (Ctrl+Z)";
-  }
-
-  if (redoBtn) {
-    redoBtn.disabled = redoCount <= 0;
-    redoBtn.style.opacity = redoCount > 0 ? "1" : "0.45";
-    redoBtn.style.color = redoCount > 0 ? "var(--cyan)" : "var(--t2)";
-    redoBtn.title = redoCount > 0 ? `Redo typing or edit (Ctrl+Y) [${redoCount} steps]` : "Redo typing or edit (Ctrl+Y)";
-  }
-}
-
-function triggerPreviewUndo() {
-  const frame = document.getElementById("resume-preview-frame");
-  if (frame && frame.contentWindow && typeof frame.contentWindow.docUndo === "function") {
-    frame.contentWindow.docUndo();
-  }
-}
-
-function triggerPreviewRedo() {
-  const frame = document.getElementById("resume-preview-frame");
-  if (frame && frame.contentWindow && typeof frame.contentWindow.docRedo === "function") {
-    frame.contentWindow.docRedo();
   }
 }
 

@@ -5,11 +5,13 @@ Auth via flask-login (email + password). Compatible with localhost,
 Cloudflare tunnel, and any live domain.
 """
 
+import html
 import json
 import logging
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -294,21 +296,36 @@ login_manager.login_message_category = "error"
 def load_user(user_id: str):
     return auth_module.load_user_by_id(user_id)
 
+def _reset_thread_credentials():
+    """Server threads are reused across requests and users: drop any keys or
+    credentials a previous request pinned to this thread."""
+    from gemini_client import clear_thread_gemini_keys
+    from user_secrets import clear_thread_user_settings
+    clear_thread_gemini_keys()
+    clear_thread_user_settings()
+
+
 @app.before_request
 def sync_user_environment():
-    """Ensure active user credentials and disk files are synchronized before handling requests."""
+    """Restore the user's disk files and scope their credentials to this request's
+    thread. Credentials never go into os.environ, which every user shares."""
+    _reset_thread_credentials()
     if current_user and current_user.is_authenticated:
         try:
             if hasattr(current_user, "ensure_disk_files"):
                 current_user.ensure_disk_files()
-            s = current_user.get_settings()
-            if s:
-                for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "SIMPLIFY_EMAIL", "SIMPLIFY_PASSWORD", "HF_API_KEY", "COLAB_DETECTOR_URL"):
-                    val = s.get(k)
-                    if val:
-                        os.environ[k] = val
+            from user_secrets import set_thread_user_settings
+            set_thread_user_settings(current_user.get_settings())
         except Exception as e:
             logging.warning(f"[Auth] sync_user_environment note: {e}")
+
+
+@app.teardown_request
+def _clear_request_credentials(_exc=None):
+    try:
+        _reset_thread_credentials()
+    except Exception as e:
+        logging.warning(f"[Auth] credential reset note: {e}")
 
 # Active background runs & message queues for SSE
 active_runs = {}          # run_id -> (msg_queue, created_at)
@@ -688,8 +705,9 @@ def hf_detect():
     if len(text) < 50:
         return jsonify({"error": "Text too short — please enter at least 50 characters"}), 400
 
+    from user_secrets import user_setting
     env = get_env_vars()
-    colab_url = (env.get("COLAB_DETECTOR_URL") or os.environ.get("COLAB_DETECTOR_URL", "")).strip().rstrip("/")
+    colab_url = (user_setting("COLAB_DETECTOR_URL") or env.get("COLAB_DETECTOR_URL") or "").strip().rstrip("/")
 
     # ── MODE A: Colab endpoint (TMR / Gradio AI Text Detector) ──────────────
     if colab_url:
@@ -778,7 +796,7 @@ def hf_detect():
         })
 
     # ── MODE B: HuggingFace router (PirateXX/AI-Content-Detector, fallback) ──
-    hf_key = (hf_key_ui or env.get("HF_API_KEY") or os.environ.get("HF_API_KEY", "")).strip()
+    hf_key = (hf_key_ui or user_setting("HF_API_KEY") or env.get("HF_API_KEY") or "").strip()
     if not hf_key:
         return jsonify({
             "error": "No detector configured. Either set COLAB_DETECTOR_URL (recommended) or HF_API_KEY in your .env."
@@ -1120,10 +1138,6 @@ def gemini_key_health():
     from google.genai import types as gtypes
 
     user_settings = get_user_settings()
-    for env_key in ("GEMINI_API_KEY", "GEMINI_API_KEY_2"):
-        val = (user_settings.get(env_key) or "").strip()
-        if val:
-            os.environ[env_key] = val
 
     # --- 60-second per-user result cache (bypassed if force/refresh requested) ---
     force_refresh = request.args.get("force") in ("1", "true") or request.args.get("refresh") in ("1", "true")
@@ -4376,11 +4390,6 @@ def analyze_job():
         from gemini_client import set_thread_llm_from_settings
         set_thread_llm_from_settings(user_settings)
 
-        for k in ("GEMINI_API_KEY", "GEMINI_API_KEY_2", "SIMPLIFY_EMAIL", "SIMPLIFY_PASSWORD", "HF_API_KEY", "COLAB_DETECTOR_URL"):
-            val = user_settings.get(k)
-            if val:
-                os.environ[k] = val
-
         # Pre-check: ensure user has uploaded a resume before analysis
         user_resume_path = get_user_resume_path()
         has_resume_in_db = False
@@ -4851,7 +4860,7 @@ def simplify_status():
                 pass
 
         user_settings = get_user_settings()
-        email = user_settings.get("SIMPLIFY_EMAIL") or os.getenv("SIMPLIFY_EMAIL", "")
+        email = user_settings.get("SIMPLIFY_EMAIL") or os.getenv("SIMPLIFY_EMAIL", "")  # server .env only
         password = user_settings.get("SIMPLIFY_PASSWORD") or os.getenv("SIMPLIFY_PASSWORD", "")
         has_creds = bool(email and password)
 
@@ -6258,18 +6267,9 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
     # Pin this user's provider keys (all providers, active first) to the pipeline thread.
     from gemini_client import set_thread_llm_from_settings, clear_thread_gemini_keys
     set_thread_llm_from_settings(_settings)
-
-    # Inject user settings into environment as fallback
-    if _settings.get("GEMINI_API_KEY"):
-        os.environ["GEMINI_API_KEY"] = _settings["GEMINI_API_KEY"]
-    if _settings.get("GEMINI_API_KEY_2"):
-        os.environ["GEMINI_API_KEY_2"] = _settings["GEMINI_API_KEY_2"]
-    if _settings.get("SIMPLIFY_EMAIL"):
-        os.environ["SIMPLIFY_EMAIL"] = _settings["SIMPLIFY_EMAIL"]
-    if _settings.get("SIMPLIFY_PASSWORD"):
-        os.environ["SIMPLIFY_PASSWORD"] = _settings["SIMPLIFY_PASSWORD"]
-    if _settings.get("HF_API_KEY"):
-        os.environ["HF_API_KEY"] = _settings["HF_API_KEY"]
+    # This user's Simplify login and other credentials, for this thread only.
+    from user_secrets import set_thread_user_settings
+    set_thread_user_settings(_settings)
 
     def _analyze_keyword_sets():
         """(matching, missing) JD keywords for this resume, from one analysis."""

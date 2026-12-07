@@ -116,7 +116,14 @@ discrete answers for portal application questions.
 ================================================================================
 ## 5. VALUE PROPOSITION & PERFORMANCE BENCHMARKS
 ================================================================================
-- Speed: End-to-end tailoring from raw URL to .docx in < 15 seconds.
-- Precision: 90%–98% ATS match rate across Workday, Greenhouse, Lever, and Simplify.
-- AI Detection Immunity: Passes multi-signal AI detectors through burstiness & vocabulary variance.
+- Speed: A full tailoring run (writer, auditor, keyword weave, quality gate, recruiter review)
+  usually takes 2 to 5 minutes, depending on the LLM providers' response times.
+- Honest coverage, not a promised score: the keyword score is measured on the delivered file
+  (required terms weigh more than preferred ones; alternatives count once). Tools the master
+  resume does not show go in Skills only; credentials the candidate lacks are never added; job
+  practices the candidate has not shown are not forced into bullets. A high score on its own
+  does not win interviews; the candidate's real evidence (systems, results, numbers) is kept
+  on the page, and a resume that lost it is reported as "needs fixes", never "ready".
+- No promised interview odds: the AI recruiter's fit score is shown as an estimate, and no
+  "interview chance" percentage is displayed.
 - Comprehensive Output: Tailored Resume (.docx/.pdf) + Cover Letter + Form Q&A Answers.

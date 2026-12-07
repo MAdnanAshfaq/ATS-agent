@@ -88,7 +88,7 @@ Almost all existing AI resume tools fail catastrophically in one of three ways:
 - **100% Truth-Grounded**: Rule 0 ensures every claim, company, and metric originates strictly from your authentic master resume.
 - **In-Place Template Surgery**: Patches your original Word or Canva `.docx` file in-place, preserving your exact fonts, margins, colors, and styling.
 - **Scientific Human Voice**: Enforces strict burstiness ($CV \ge 0.25$), eliminates 50+ banned AI clichés, and validates sentence rhythm before generating files.
-- **Complete Application Suite**: Delivers an ATS-optimized resume, custom cover letter, company-specific screening Q&A, and a 24/7 AI wingman in under 15 seconds.
+- **Complete Application Suite**: Delivers an ATS-optimized resume, custom cover letter, company-specific screening Q&A, and a 24/7 AI wingman, in one run of a few minutes.
 
 ---
 
@@ -160,7 +160,7 @@ The system enforces strict mathematical constraints on generated text to defeat 
 
 ### 1. Autonomous Application Engine (Tab 1)
 
-Paste any job posting URL or raw JD text. In under 15 seconds, the engine scrapes the posting, identifies critical keyword gaps, runs Dani's multi-agent tailoring pipeline, and outputs an ATS-optimized `.docx` and vector `.pdf`.
+Paste any job posting URL or raw JD text. In one run (usually 2 to 5 minutes), the engine scrapes the posting, identifies critical keyword gaps, runs Dani's multi-agent tailoring pipeline, and outputs an ATS-optimized `.docx` and vector `.pdf`.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐

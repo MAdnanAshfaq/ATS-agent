@@ -297,6 +297,8 @@ def run_writer_phase(
     nice_to_have: Optional[list[str]] = None,
     core_themes: Optional[list[str]] = None,
     unshown_tools: Optional[list[str]] = None,
+    show_in_work: Optional[list[str]] = None,
+    unbacked_themes: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """
     Role 2: Writer.
@@ -382,8 +384,10 @@ HOW TO CONVERT (the most important rule):
 - Attach a job keyword to real work that role already did, never to a generic new sentence. Examples of the move: an engineer's "built reporting tables for risk analysis" becomes "Modeled risk reporting tables as tested dbt models"; a nurse's "cared for 6 post-op patients per shift" becomes "Managed 6 post-op patients per shift, charting care plans in Epic"; a sales rep's "grew a 40-account territory" becomes "Grew a 40-account territory using Salesforce pipeline reviews".
 - Keep every relevant number and specific from the master (team sizes, patients, accounts, revenue, volumes, latencies, budgets, counts). Dropping them is what makes a resume sound generic.
 - Write a brand-new bullet only when no master bullet of that role can carry a must-have keyword, and even then build it from that company's real data, users and domain.
+- KEEP THE EVIDENCE: a role keeps as many bullets as its master role has (up to its limit in ROLES). Every master bullet's system, data, people served, result and number must still be on the page; combine two master bullets only when they describe the same work. A recruiter decides on this evidence, so losing it to make room for keywords makes the resume weaker, not stronger.
 - Domain fit: a tool goes where that company's business would plausibly use it. Do not put ERP, construction, finance or other industry systems at a company whose business is unrelated.
 - Seniority fit: senior roles own, design and lead. Never "supported the X team", "participated in", "assisted", "helped".
+- Never claim work the master does not show: no mentoring, people leadership, hiring, team management or architecture ownership unless a master bullet says so. Never change the years of experience the master states.
 - Never copy the job posting's sentences or phrases (no run of 5+ words from it). Describe the candidate's work in plain words.
 - AI tools (Copilot, Claude, ChatGPT): only when the job asks for them, at most one mention in the whole resume, tied to a concrete use and result (e.g. "drafted first-pass reports with ChatGPT and verified every figure"). Never "for <job> tasks".
 
@@ -391,7 +395,8 @@ WHAT YOU WRITE:
 1. KEYWORD COVERAGE WITHOUT STUFFING.
    - Every MUST-HAVE keyword appears VERBATIM (the JD's spelling) in at least one experience bullet or the summary, placed into a converted master bullet as described above, matching how the JD context uses it.
    - NICE-TO-HAVE keywords go in Skills only. Put one in a bullet or the summary only when the master resume already shows that tool or something it directly replaces; never claim a nice-to-have tool as work you did otherwise. Tools the hiring company merely uses (named in their intro) are not the candidate's experience.
-   - At most {_rr.MAX_NEW_KEYWORDS_PER_BULLET} keywords the master resume does not already show per bullet. Never cram a list of tools into one bullet. If a role needs more, write one new, specific bullet for them in that role instead of stuffing existing ones.
+   - At most {_rr.MAX_NEW_KEYWORDS_PER_BULLET} keywords the master resume does not already show per bullet. Never cram a list of tools into one bullet.
+   - JOB PRACTICES (listed in the request) are optional: use the job's term for one only in a bullet whose real work IS that practice, at most one practice per bullet, and never stack practices in the summary. Leaving one out is better than a line that reads as a keyword list ("established CI pipelines, metric governance and clear documentation"). If a role needs more, write one new, specific bullet for them in that role instead of stuffing existing ones.
 2. PLACEMENT that survives an interview:
    - Put each keyword in the role where it is most believable for that title, seniority, team and company domain. The most recent role carries most new technology.
    - Respect technology eras: never place a tool in a role that ended before the tool was widely used (e.g. LLMs/GenAI/LangChain/vector databases not before 2022; dbt not before 2018; Kubernetes not before 2016; Snowflake not before 2016; Terraform not before 2016). If no role fits a keyword's era, use the most recent role.
@@ -464,8 +469,14 @@ NICE-TO-HAVE KEYWORDS (Skills only, unless the master already shows them):
 TOOLS THE CANDIDATE HAS NOT SHOWN (Skills list ONLY; never in a bullet or the summary, an interviewer would expose it; describe that work with the tools the master really shows):
 {json.dumps(list(unshown_tools or []), ensure_ascii=False)}
 
-CORE THEMES (show each in the summary or a recent-role bullet):
+CORE THEMES (show each in the summary or a recent-role bullet, through work the master really shows):
 {json.dumps(themes_list, ensure_ascii=False)}
+
+THEMES THE JOB STRESSES THAT THE MASTER DOES NOT SHOW (do NOT write these in; the candidate has not said they did this work):
+{json.dumps(list(unbacked_themes or []), ensure_ascii=False)}
+
+JOB PRACTICES (optional; the job's term only where a real bullet does that work, at most one per bullet, never forced):
+{json.dumps(list(show_in_work or []), ensure_ascii=False)}
 
 MUST-HAVE KEYWORDS THE MASTER RESUME DOES NOT SHOW YET (attach each to a converted master bullet in the most believable role; nice-to-have ones stay in Skills):
 {json.dumps([k for k in missing_keywords if k in must_list], ensure_ascii=False)}
@@ -1018,6 +1029,18 @@ def execute_danis_engine_pipeline(
             data={"unconfirmed_tools": unconfirmed_tools, "skills_only": skills_only,
                   "unheld_credentials": unheld_credentials}, status="success")
     core_themes = rr.extract_core_themes(jd_text, company=company)
+    # Only themes the candidate's history supports are written in; the rest (e.g.
+    # mentoring for someone who never mentored) would be invented, so they are asked.
+    unbacked_themes = rr.unsupported_themes(base_resume, core_themes, custom_bullets or "")
+    core_themes = [t for t in core_themes if t not in unbacked_themes]
+    show_in_work = tiers.get("show_in_work") or []
+    if unbacked_themes or show_in_work:
+        log(4, "Honest Claims",
+            (f"The job stresses {', '.join(unbacked_themes)}; your master resume does not show it, so it is not "
+             f"written in (tell HollaBuddy if you have done it). " if unbacked_themes else "")
+            + (f"Job practices used only where your real work does them, never forced: {', '.join(show_in_work)}."
+               if show_in_work else ""),
+            data={"unbacked_themes": unbacked_themes, "show_in_work": show_in_work}, status="success")
     log(4, "Keyword Tiers",
         f"{len(must_have)} must-have keyword(s) for bullets, {len(nice_to_have)} nice-to-have for Skills"
         + (f" ({', '.join(nice_to_have)})" if nice_to_have else "")
@@ -1049,6 +1072,8 @@ def execute_danis_engine_pipeline(
         nice_to_have=nice_to_have,
         core_themes=core_themes,
         unshown_tools=unconfirmed_tools,
+        show_in_work=show_in_work,
+        unbacked_themes=unbacked_themes,
     )
     log(4, "Dani's Writer", f"Draft created with strict human-voice protocols & {profile.display_name} phrasing rules.", status="success")
 
@@ -1235,13 +1260,15 @@ def execute_danis_engine_pipeline(
                 final_skills.append(s_str)
                 final_skills_lower.add(s_str.lower())
 
-    # Every target keyword is listed in Skills with the JD's spelling (literal ATS match).
+    # Job TOOLS go in Skills with the JD's spelling (literal ATS match). Practices
+    # ("documentation", "code review", "observability") are shown in the work, not
+    # listed: a Skills line of generic nouns reads as padding to a recruiter.
     from ats_scoring import keyword_present
     final_skills = [s for s in final_skills if s not in unheld_credentials]
     skills_blob = "\n".join(final_skills)
     for kw in all_targets:
         kw_clean = str(kw).strip()
-        if kw_clean in unheld_credentials:
+        if kw_clean in unheld_credentials or kw_clean in show_in_work or not rr.is_tool_keyword(kw_clean):
             continue
         if kw_clean and len(kw_clean.split()) <= 4 and not keyword_present(kw_clean, skills_blob):
             final_skills.append(kw_clean)
@@ -1251,16 +1278,20 @@ def execute_danis_engine_pipeline(
     merged.pop("_keyword_placement", None)
 
     def _shape(resume: dict) -> dict:
-        """The system's shared rule pass (resume_rules.apply_system_rules, also used
-        by the recruiter review and HollaBuddy refines), then the bullet limits."""
+        """Put back real master evidence a rewrite dropped, then the system's shared
+        rule pass (resume_rules.apply_system_rules, also used by the recruiter review
+        and HollaBuddy refines), then the bullet limits."""
         from ats_scoring import resume_prose_text
+        resume, restored = rr.restore_dropped_master_bullets(resume, base_resume, must_have, nice_to_have, core_themes)
         shaped, notes = rr.apply_system_rules(resume, base_resume, keywords=all_targets, jd_text=jd_text, role=role,
                                               confirmed_text=custom_bullets or "", tiers=tiers)
+        notes = restored + notes
         if notes:
             log(5, "System Rules", " ".join(dict.fromkeys(notes)), status="success")
         shaped, dropped = rr.trim_bullets(shaped, base_resume, must_have, nice_to_have, core_themes)
         if dropped:
-            shaped["skills"] = rr.cap_skills(shaped["skills"], all_targets, resume_prose_text(shaped))
+            shaped["skills"] = rr.cap_skills(shaped["skills"], all_targets, resume_prose_text(shaped),
+                                             master=base_resume, protected=tiers.get("skills_only") or [])
             log(5, "Length Limits", f"Dropped {len(dropped)} bullet(s) that matter least for this job to stay within the length limits.",
                 data={"dropped": dropped}, status="success")
         return shaped

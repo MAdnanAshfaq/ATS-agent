@@ -195,6 +195,17 @@ def _is_section_header(text: str) -> bool:
 
 
 
+# Row-label words for each category _categorize_skills returns.
+_CATEGORY_LABEL_WORDS = {
+    "Languages": ("lang", "programming", "code"),
+    "Cloud & Platforms": ("cloud", "platform", "infra"),
+    "Databases & Storage": ("database", "storage", "warehouse", "db"),
+    "Frameworks & Tools": ("framework", "librar", "tool", "stack", "devops"),
+    "Architecture & Methodologies": ("architect", "methodolog", "practice", "modeling", "governance", "process"),
+    "Compliance & Security": ("compliance", "security", "regulat", "governance"),
+}
+
+
 def patch_docx_with_rewritten_resume(
     original_docx_path: str,
     rewritten_resume: dict,
@@ -439,29 +450,24 @@ def patch_docx_with_rewritten_resume(
                     s_lower = s.lower()
                     best_label = None
 
-                    # Check which row label best matches this skill
+                    # Check which row label best matches this skill. The category
+                    # names come from _categorize_skills; each maps to the words a
+                    # template's row label uses for it.
+                    category = next((c for c, items in categorized.items() if s in items), "")
+                    label_words = _CATEGORY_LABEL_WORDS.get(category, ())
                     for _, label, _ in labeled_rows:
                         l_lower = label.lower()
-                        # Direct category dictionary match
-                        if s in categorized.get("Languages", []) and ("lang" in l_lower or "code" in l_lower or "programming" in l_lower):
+                        if any(w in l_lower for w in label_words):
                             best_label = label
                             break
-                        if s in categorized.get("Databases", []) and ("data" in l_lower or "db" in l_lower or "storage" in l_lower or "warehouse" in l_lower):
-                            best_label = label
-                            break
-                        if s in categorized.get("Cloud & DevOps", []) and ("cloud" in l_lower or "devops" in l_lower or "infra" in l_lower or "platform" in l_lower):
-                            best_label = label
-                            break
-                        if s in categorized.get("Frameworks & Libraries", []) and ("framework" in l_lower or "librar" in l_lower or "tech" in l_lower or "stack" in l_lower):
-                            best_label = label
-                            break
-                        if s in categorized.get("Business & Methodologies", []) and ("business" in l_lower or "methodolog" in l_lower or "process" in l_lower or "management" in l_lower or "sales" in l_lower or "strategy" in l_lower):
-                            best_label = label
-                            break
-                        # Word boundary / keyword match in label
-                        if any(len(w) > 3 and w in l_lower for w in s_lower.split()):
-                            best_label = label
-                            break
+                    if not best_label:
+                        # The skill's own words in a row label, matched as whole words
+                        # (so "data governance" does not land in "Databases").
+                        for _, label, _ in labeled_rows:
+                            label_tokens = set(re.findall(r"[a-z0-9+#]+", label.lower()))
+                            if any(len(w) > 3 and w in label_tokens for w in re.findall(r"[a-z0-9+#]+", s_lower)):
+                                best_label = label
+                                break
 
                     # Fallback: find row with general name (tools, platforms, competencies, skills)
                     if not best_label:
