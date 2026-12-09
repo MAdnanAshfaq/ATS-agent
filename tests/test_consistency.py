@@ -72,7 +72,10 @@ class TestStableKeywordListPerJob(unittest.TestCase):
         before = llm_matcher.analyze_jd_and_resume_with_gemini(JD, RESUME)
         better = dict(RESUME, skills=RESUME["skills"] + ["Apache Airflow", "dbt"])
         after = llm_matcher.analyze_jd_and_resume_with_gemini(JD, better)
-        self.assertEqual((before["score"], after["score"]), (50, 100))
+        # The stored 4 plus the 6 other tools the posting names (the strict gate adds
+        # every skill the job content lists): Python, SQL, Snowflake of 10, then +2.
+        self.assertEqual((before["score"], after["score"]), (30, 50))
+        self.assertEqual(before["total_keywords"], after["total_keywords"])
 
 
 class TestSharedReport(unittest.TestCase):

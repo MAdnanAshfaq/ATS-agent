@@ -179,12 +179,14 @@ def clean_technical_skills_list(skills: Union[List[str], str], jd_text: str = ""
             continue
 
         # Canonicalize if in synonym map
-        canonical = SYNONYM_MAP.get(c_lower, clean)
-        canon_lower = canonical.lower()
+        # The synonym map only finds duplicates ("Azure" and "Microsoft Azure" are one
+        # skill); the spelling given is kept. Renaming lost the job posting's exact
+        # spelling, which is what exact-match ATS platforms search for.
+        canon_lower = SYNONYM_MAP.get(c_lower, clean).lower()
 
         if canon_lower not in seen_canonical:
             seen_canonical.add(canon_lower)
-            cleaned_result.append(canonical)
+            cleaned_result.append(clean)
 
     # Step 5: Subsumption & Redundancy deduplication
     final_skills = []
@@ -257,7 +259,11 @@ def clean_technical_skills_list(skills: Union[List[str], str], jd_text: str = ""
         curr_lower = {s.lower() for s in final_skills}
         for trigger, full_name in priority_checks:
             if trigger in jd_lower and not any(trigger in x for x in curr_lower):
-                final_skills.append(full_name)
-                curr_lower.add(full_name.lower())
+                from ats_scoring import jd_spelling
+                spelled = jd_spelling(trigger, jd_text)   # the posting's own spelling
+                if spelled == trigger and full_name.lower().endswith(trigger):
+                    spelled = full_name   # posting wrote it in lowercase ("airflow"): use the product's name
+                final_skills.append(spelled)
+                curr_lower.add(spelled.lower())
 
     return final_skills

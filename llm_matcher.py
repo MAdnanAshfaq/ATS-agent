@@ -142,7 +142,7 @@ def _is_competency(term: str, jd_text: str) -> bool:
     return re.sub(r"[^a-z0-9 ]+", "", t.lower()).strip() not in lines
 
 
-def _keyword_result(keywords: list, jd_text: str, base_resume: dict) -> dict:
+def _keyword_result(keywords: list, jd_text: str, base_resume: dict, company: str = "") -> dict:
     """Score the master resume the way resume match tools do (requirements, not
     words; choices count once; required > preferred; aliases credited), plus the
     score the tailored resume will reach: the pipeline adds every job keyword the
@@ -152,6 +152,11 @@ def _keyword_result(keywords: list, jd_text: str, base_resume: dict) -> dict:
     import resume_rules as rr
     text = resume_json_text({k: v for k, v in (base_resume or {}).items() if not str(k).startswith("_")})
     kws = list(dict.fromkeys(str(k).strip() for k in keywords if str(k).strip()))
+    if jd_text:
+        # The strict gate (jd_skills): only real skills the job content asks for,
+        # in the posting's own spelling, plus every vocabulary skill it names.
+        import jd_skills
+        kws = jd_skills.finalize(kws, jd_text, company) or kws
     cov = score_text(text, kws, jd_text)
     out = _deterministic_score([], [])
     if cov["score"] is None:
@@ -165,7 +170,11 @@ def _keyword_result(keywords: list, jd_text: str, base_resume: dict) -> dict:
     projected = score_text(text + "\n" + "\n".join(addable), kws, jd_text)["score"]
     out.update({
         "matching_keywords": cov["matched"],
-        "missing_keywords": cov["missing"],
+        # A choice the resume does not show ("dbt or Airflow": has dbt, not Airflow)
+        # does not cost score, but it is still a skill the posting names: it stays on
+        # the list, so the tailored resume can list it in the posting's spelling.
+        "missing_keywords": cov["missing"] + [k for k in cov.get("alternatives_covered") or []
+                                              if k not in cov["missing"]],
         "total_keywords": len(kws),
         "score_method": "weighted_requirements",
         "requirements_met": cov.get("requirements_met"),
@@ -226,7 +235,7 @@ def extract_keyword_contexts_from_jd(keywords: list, jd_text: str) -> dict:
     return contexts
 
 
-def _local_matcher_fallback(jd_text: str, base_resume: dict) -> dict:
+def _local_matcher_fallback(jd_text: str, base_resume: dict, company: str = "") -> dict:
     """Deterministic keyword extraction when Gemini is unavailable. Only terms found
     in the JD are used; nothing is assumed about the candidate's field."""
     from keyword_matcher import extract_keywords_from_text
@@ -274,7 +283,7 @@ def _local_matcher_fallback(jd_text: str, base_resume: dict) -> dict:
         "summary_match": False,
         "score_source": "keyword_coverage",
     }
-    res.update(_keyword_result(final_matching + final_missing, jd_text, base_resume))
+    res.update(_keyword_result(final_matching + final_missing, jd_text, base_resume, company))
     res["missing_keyword_contexts"] = extract_keyword_contexts_from_jd(res["missing_keywords"], jd_text)
     return res
 
@@ -385,10 +394,11 @@ def _resume_fingerprint(base_resume: dict) -> str:
     return hashlib.sha1(json.dumps(clean, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def _result_from_keywords(payload: dict, jd_text: str, base_resume: dict, soft: dict | None = None) -> dict:
+def _result_from_keywords(payload: dict, jd_text: str, base_resume: dict, soft: dict | None = None,
+                          company: str = "") -> dict:
     """Deterministic analysis from a stored keyword list: same JD + same resume = same result."""
     keywords = [k for k in (payload.get("keywords") or []) if str(k).strip().lower() not in GENERIC_FILLER_WORDS]
-    scored = _keyword_result(keywords, jd_text, base_resume)
+    scored = _keyword_result(keywords, jd_text, base_resume, company)
     matching, missing = scored["matching_keywords"], scored["missing_keywords"]
     exps = base_resume.get("experience") or []
     cand_title = (exps[0].get("title") or exps[0].get("role") or "") if exps and isinstance(exps[0], dict) else ""
@@ -427,7 +437,7 @@ def _result_from_keywords(payload: dict, jd_text: str, base_resume: dict, soft: 
     return res
 
 
-def analyze_jd_and_resume_with_gemini(jd_text: str, base_resume: dict, job_url: str = "") -> dict:
+def analyze_jd_and_resume_with_gemini(jd_text: str, base_resume: dict, job_url: str = "", company: str = "") -> dict:
     """ATS analysis with a stable keyword list per job.
 
     The first analysis of a job asks Gemini for the JD's keywords and stores the
@@ -441,9 +451,9 @@ def analyze_jd_and_resume_with_gemini(jd_text: str, base_resume: dict, job_url: 
         cached = None   # extracted before competencies were included: re-extract once
     if cached and cached.get("keywords"):
         print(f"[LLM Matcher] Reusing stored keyword list for this job ({len(cached['keywords'])} keywords), no Gemini call")
-        return _result_from_keywords(cached, jd_text, base_resume, _RESULT_CACHE_MEM.get(res_key))
+        return _result_from_keywords(cached, jd_text, base_resume, _RESULT_CACHE_MEM.get(res_key), company)
 
-    res = _analyze_uncached(jd_text, base_resume)
+    res = _analyze_uncached(jd_text, base_resume, company)
     kws = list(dict.fromkeys((res.get("matching_keywords") or []) + (res.get("missing_keywords") or [])))
     # Only a real Gemini extraction is stored; a local fallback (Gemini down) is
     # not, so the next check can still get the better list.
@@ -461,11 +471,11 @@ def analyze_jd_and_resume_with_gemini(jd_text: str, base_resume: dict, job_url: 
         soft = {k: res.get(k) for k in ("job_title_resume", "job_title_match", "exp_years_resume", "exp_years_match",
                                         "industries_match", "summary_feedback", "summary_match", "ai_score")}
         _RESULT_CACHE_MEM[res_key] = soft
-        return _result_from_keywords(payload, jd_text, base_resume, soft)
+        return _result_from_keywords(payload, jd_text, base_resume, soft, company)
     return res
 
 
-def _analyze_uncached(jd_text: str, base_resume: dict) -> dict:
+def _analyze_uncached(jd_text: str, base_resume: dict, company: str = "") -> dict:
     """
     Passes BOTH the scraped Job Description AND the candidate's Base Resume to Gemini.
     Gemini compares them semantically and returns high-value missing keywords,
@@ -478,7 +488,7 @@ def _analyze_uncached(jd_text: str, base_resume: dict) -> dict:
     keys = get_all_gemini_keys()
     if not keys:
         print("[LLM Matcher] GEMINI_API_KEY missing from environment — using local keyword extractor fallback")
-        return _local_matcher_fallback(jd_text, base_resume)
+        return _local_matcher_fallback(jd_text, base_resume, company)
 
     # ── JD quality gate ──
     # If the JD text is too thin or looks like a bot page, bail immediately.
@@ -743,7 +753,7 @@ Return ONLY a valid JSON object matching this schema:
 
         # Score = literal keyword coverage of the master resume: the same measure
         # the pipeline later applies to the delivered DOCX, so before/after compare.
-        det = _keyword_result(final_matching + final_missing, jd_text, base_resume)
+        det = _keyword_result(final_matching + final_missing, jd_text, base_resume, company)
         score, score_10, rating = det["score"], det["score_scale_10"], det["score_rating"]
         final_matching, final_missing = det["matching_keywords"], det["missing_keywords"]
         ai_score = parsed.get("score") if isinstance(parsed.get("score"), (int, float)) else None
@@ -794,7 +804,7 @@ Return ONLY a valid JSON object matching this schema:
 
     except Exception as e:
         print(f"[LLM Matcher] Error calling Gemini: {e} — triggering local technical keyword extraction fallback")
-        return _local_matcher_fallback(jd_text, base_resume)
+        return _local_matcher_fallback(jd_text, base_resume, company)
 
 
 def extract_keywords_with_gemini(jd_text: str) -> list[str]:

@@ -190,6 +190,19 @@ def build_resume_report(
     missing = list(cov.get("missing") or [])
     must_missing_file = [k for k in must if k in missing]
     nice_missing_file = [k for k in nice if k in missing]
+    # A practice the job asks for ("snowflake schemas") that nothing in the master
+    # resume backs cannot be written in without bluffing, and practices are not
+    # listed in Skills: it is the candidate's call (add the work to the master if
+    # they have done it), not a pipeline failure.
+    if base:
+        _mt = resume_json_text(base) + "\n" + (confirmed_text or "")
+        unbacked = [k for k in must_missing_file if not rr.is_tool_keyword(k)
+                    and not keyword_present(k, _mt, allow_aliases=True)]
+        if unbacked:
+            must_missing_file = [k for k in must_missing_file if k not in unbacked]
+            add("info", "keywords", "you",
+                f"The job asks for {', '.join(unbacked)}, and nothing in your master resume shows that work, so it "
+                f"was not written in. If you have done it, add it to your master resume.")
     if must_missing_file:
         add("blocker", "keywords", "pipeline", f"Must-have keyword(s) not in the resume at all: {', '.join(must_missing_file)}.")
     if nice_missing_file:

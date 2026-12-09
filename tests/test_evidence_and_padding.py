@@ -86,12 +86,24 @@ class ThemesNeedEvidence(unittest.TestCase):
 
 
 class SkillsKeepTheCandidate(unittest.TestCase):
-    def test_master_skills_beat_unbacked_job_terms(self):
-        skills = ["Hex", "Sigma", "Metabase", "HubSpot"] + MASTER["skills"]
-        out = rr.cap_skills(skills, ["Hex", "Sigma", "Metabase", "HubSpot", "dbt"], "dbt models", limit=7, master=MASTER)
+    def test_master_skills_beat_the_other_options_of_a_met_choice(self):
+        # "Hex, Sigma or Metabase": one option is enough; listing the rest is padding.
+        skills = ["Hex", "Sigma", "Metabase"] + MASTER["skills"]
+        out = rr.cap_skills(skills, ["Hex", "Sigma", "Metabase", "dbt"], "dbt models", limit=7, master=MASTER,
+                            protected=["Hex"], extra_choices=["Sigma", "Metabase"])
         for s in MASTER["skills"]:
             self.assertIn(s, out)
+        self.assertIn("Hex", out)
         self.assertEqual(len(out), 7)
+
+    def test_job_tool_beats_a_skill_the_job_does_not_ask_for(self):
+        # A tailored Skills list trims the candidate's off-topic skills before the
+        # posting's own tools (GitHub was crowded out by Algolia and OData).
+        master = {"skills": ["Python", "dbt", "Algolia", "OData"]}
+        out = rr.cap_skills(["Python", "dbt", "Algolia", "OData", "GitHub"], ["Python", "dbt", "GitHub"],
+                            "Python dbt", limit=4, master=master)
+        self.assertIn("GitHub", out)
+        self.assertNotIn("OData", out)
 
     def test_protected_required_tool_stays(self):
         out = rr.cap_skills(["Snowflake"] + MASTER["skills"], ["Snowflake"], "", limit=3, master=MASTER,

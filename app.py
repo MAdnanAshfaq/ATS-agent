@@ -4334,7 +4334,7 @@ def _job_inputs_for_chat(company, role, url, jd_text, pipeline_state, history, b
     job_url = url or (item or {}).get("url") or ""
     if not keywords and job_text:
         from llm_matcher import analyze_jd_and_resume_with_gemini
-        an = analyze_jd_and_resume_with_gemini(job_text, base_resume or {}, job_url=job_url)
+        an = analyze_jd_and_resume_with_gemini(job_text, base_resume or {}, job_url=job_url, company=company or "")
         keywords = list(dict.fromkeys((an.get("matching_keywords") or []) + (an.get("missing_keywords") or [])))
     if not keywords and isinstance(pipeline_state, dict):
         keywords = list(dict.fromkeys((pipeline_state.get("matched_keywords") or []) + (pipeline_state.get("missing_keywords") or [])))
@@ -4603,7 +4603,7 @@ def analyze_job():
         if not s_data.get("success") or not simplify_has_keywords:
             print(f"[Analyze] Using Gemini LLM Matcher for rich ATS cross-check...")
             from llm_matcher import analyze_jd_and_resume_with_gemini
-            llm_res = analyze_jd_and_resume_with_gemini(jd_text, base_resume, job_url=url)
+            llm_res = analyze_jd_and_resume_with_gemini(jd_text, base_resume, job_url=url, company=company)
             matching_keywords = llm_res.get("matching_keywords", [])
             missing_keywords  = llm_res.get("missing_keywords", [])
             score  = llm_res.get("score", 70)
@@ -4616,7 +4616,7 @@ def analyze_job():
                     # User pasted this directly; don't fail, use local keyword fallback
                     print("[Analyze] Direct text had bot pattern warning — falling back to deterministic local matcher")
                     from llm_matcher import _local_matcher_fallback
-                    llm_res = _local_matcher_fallback(jd_text, base_resume)
+                    llm_res = _local_matcher_fallback(jd_text, base_resume, company)
                     matching_keywords = llm_res.get("matching_keywords", [])
                     missing_keywords  = llm_res.get("missing_keywords", [])
                     score = llm_res.get("score", 70)
@@ -4641,7 +4641,7 @@ def analyze_job():
             # If Simplify provided keywords, do a quick semantic enrichment for title, exp, and industry
             from llm_matcher import analyze_jd_and_resume_with_gemini
             try:
-                matrix_data = analyze_jd_and_resume_with_gemini(jd_text, base_resume, job_url=url)
+                matrix_data = analyze_jd_and_resume_with_gemini(jd_text, base_resume, job_url=url, company=company)
             except Exception:
                 matrix_data = {}
 
@@ -6323,7 +6323,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
         """(matching, missing) JD keywords for this resume, from one analysis."""
         try:
             from llm_matcher import analyze_jd_and_resume_with_gemini
-            _res = analyze_jd_and_resume_with_gemini(jd_text, base_resume, job_url=url)
+            _res = analyze_jd_and_resume_with_gemini(jd_text, base_resume, job_url=url, company=company)
             return list(_res.get("matching_keywords") or []), list(_res.get("missing_keywords") or [])
         except Exception as _kw_err:
             print(f"[Pipeline] Keyword analysis note: {_kw_err}")
@@ -6536,8 +6536,10 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                      status="success")
         elif cached_analysis and cached_analysis.get("missing_keywords"):
             # Instant memory reuse from Analyze step
-            from rewriter import sanitize_keywords_list
-            missing_keywords = sanitize_keywords_list(cached_analysis["missing_keywords"])
+            # Already gated at analysis (jd_skills): reused as-is. The pasted-text
+            # sanitizer split "star and snowflake schemas" into "star" and renamed
+            # "Azure" to "Microsoft Azure", which the posting never says.
+            missing_keywords = [str(k).strip() for k in cached_analysis["missing_keywords"] if str(k).strip()]
             matching_keywords = cached_analysis.get("matching_keywords", [])
             simplify_score_before = cached_analysis.get("score")
             source_label = "Simplify extension (cached)" if cached_analysis.get("source") == "simplify_extension" else "LLM Cross-Check (cached)"
@@ -6594,6 +6596,22 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
             matching_keywords, missing_keywords = _analyze_keyword_sets()
             if missing_keywords:
                 send_log(3, "Keyword Fallback", f"Extracted {len(missing_keywords)} missing keywords from job description text.", status="success")
+
+        # Every keyword list that did not come from the user goes through the strict
+        # gate: real skills the job content asks for, in the posting's spelling,
+        # plus each vocabulary skill it names (jd_skills).
+        if not user_keywords and jd_text and (matching_keywords or missing_keywords):
+            try:
+                import jd_skills
+                from llm_matcher import is_keyword_in_resume, _flatten_resume_text
+                _gated = jd_skills.finalize(list(matching_keywords or []) + list(missing_keywords or []), jd_text, company)
+                if _gated:
+                    _rtext = _flatten_resume_text(base_resume)
+                    _rskills = [str(s) for s in base_resume.get("skills", [])]
+                    matching_keywords = [k for k in _gated if is_keyword_in_resume(k, _rtext, _rskills)]
+                    missing_keywords = [k for k in _gated if k not in matching_keywords]
+            except Exception as _gate_err:
+                print(f"[Pipeline] Keyword gate note: {_gate_err}")
 
         # ── Measured baseline: weighted keyword-requirement coverage of the master resume ──
         from ats_scoring import (score_text, score_docx, resume_json_text, dedupe_keywords,

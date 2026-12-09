@@ -482,16 +482,22 @@ def dedupe_skills(skills: list[str], jd_text: str = "", keep_first: Optional[lis
 
 
 def cap_skills(skills: list[str], keywords: list[str], prose: str, limit: int = MAX_SKILLS,
-               master: Optional[dict] = None, protected: Optional[list[str]] = None) -> list[str]:
-    """Keep the Skills list readable and believable. Always kept: job keywords the
-    candidate's work backs, and `protected` required job tools the ATS scan must
-    find. Then the candidate's own skills (used in bullets or in their master
-    Skills), and only then optional job keywords nothing backs. Dropping the
-    candidate's real skills to make room for unbacked job terms reads as padding."""
+               master: Optional[dict] = None, protected: Optional[list[str]] = None,
+               extra_choices: Optional[Iterable[str]] = None) -> list[str]:
+    """Keep the Skills list readable and believable, and tailored. Always kept: job
+    keywords the candidate's work backs, and `protected` required job tools the ATS
+    scan must find. Then the posting's other tools (cap_unevidenced_skills has
+    already limited the unbacked ones to a few), and only then the candidate's own
+    skills this job does not ask for: those are what a tailored Skills section
+    trims first (a 40-item master list otherwise crowded out the job's tools).
+    `extra_choices` are the other options of a list the resume already meets ("Hex,
+    Looker, or Tableau" with Hex listed): unbacked, they rank below the candidate's
+    own skills, since listing every option is padding."""
     if len(skills) <= limit:
         return skills
     master_keys = {k for s in ((master or {}).get("skills") or []) for k in skill_keys(str(s))}
     prot = set(protected or [])
+    extra = {str(k).lower() for k in (extra_choices or [])}
 
     def rank(s: str) -> int:
         is_kw = any(skill_keys(s) & skill_keys(k) or keyword_present(k, s) for k in keywords)
@@ -500,7 +506,9 @@ def cap_skills(skills: list[str], keywords: list[str], prose: str, limit: int = 
             return 0
         if s in prot:
             return 1
-        return 2 if backed else (3 if is_kw else 4)
+        if is_kw and s.lower() in extra and not backed:
+            return 4
+        return 2 if is_kw else (3 if backed else 4)
 
     ranks = [rank(s) for s in skills]
     must_keep = {i for i, r in enumerate(ranks) if r <= 1}
@@ -1934,10 +1942,11 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
     out["skills"] = dedupe_skills(skills, jd_text)
     # Every requirement of the job still unmet gets ONE of its tools in Skills
     # (one per list of choices), so the ATS scan credits it with the least padding.
-    added = []
+    added, extra_choices = [], []
     if keywords and jd_text:
         from ats_scoring import score_text
         cov = score_text(resume_json_text(out), keywords, jd_text)
+        extra_choices = list(cov.get("alternatives_covered") or [])
         for req in cov.get("requirements") or []:
             # Optional and company-context terms ("we pull data from HubSpot") are
             # not requirements: listing a tool nothing backs for them is padding.
@@ -1958,5 +1967,5 @@ def apply_system_rules(resume: dict, master: dict, *, keywords: Optional[list[st
         if padded:
             notes.append(f"Left {len(padded)} unbacked skill(s) out of Skills: {', '.join(padded)}.")
     out["skills"] = cap_skills(out["skills"], keywords, resume_prose_text(out), master=master,
-                               protected=list(skills_only) + added)
+                               protected=list(skills_only) + added, extra_choices=extra_choices)
     return out, notes
