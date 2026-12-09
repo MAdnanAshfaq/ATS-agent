@@ -1073,8 +1073,34 @@ def execute_danis_engine_pipeline(
     log(4, "Dani's Researcher", f"Extracted {len(research_rubric.get('hard_requirements', []))} hard requirements & {len(research_rubric.get('canonical_title_variants', []))} canonical title variants.", status="success")
 
     # Step 2: Writer Phase (Rules 0-16 + ATS Constraints)
-    log(4, "Dani's Writer", f"Drafting resume tailored for {profile.display_name} (Cap: {profile.keyword_density_ceiling*100:.1f}%, Dates: {profile.date_format})...", status="working")
-    draft = run_writer_phase(
+    # Plan-then-write (bullet_plan): code keeps every master bullet and decides
+    # where each keyword goes; the model only rewrites one bullet at a time to
+    # that plan. The single-prompt writer below is the fallback.
+    draft = None
+    import bullet_plan
+    if bullet_plan.enabled():
+        log(4, "Planned Writer", "Planning each bullet from your master resume and where each job keyword honestly fits...",
+            status="working")
+        try:
+            draft = bullet_plan.write(
+                base_resume, role=role, company=company, must_have=must_have, nice_to_have=nice_to_have,
+                practices=show_in_work, unshown=unconfirmed_tools, contexts=keyword_contexts or {},
+                confirmed_text=confirmed, facts=remembered_facts, lessons=lessons, notes=custom_bullets,
+                log=lambda m: log(4, "Planned Writer", m, status="working"))
+        except Exception as e:
+            print(f"[Dani's Engine] Planned writer error: {e}")
+            draft = None
+        if draft:
+            stats = draft.pop("_plan", {})
+            draft = deterministic_voice_cleanup(draft)
+            log(4, "Planned Writer", "Draft written bullet by bullet from your own work.", data={"plan": stats},
+                status="success")
+        else:
+            log(4, "Planned Writer", "The planner's model was unavailable; using the single-pass writer.", status="warning")
+    planned = draft is not None
+    if not planned:
+        log(4, "Dani's Writer", f"Drafting resume tailored for {profile.display_name} (Cap: {profile.keyword_density_ceiling*100:.1f}%, Dates: {profile.date_format})...", status="working")
+    draft = draft or run_writer_phase(
         base_resume=base_resume,
         research_rubric=research_rubric,
         missing_keywords=missing_keywords,
@@ -1094,7 +1120,8 @@ def execute_danis_engine_pipeline(
         lessons=lessons,
         remembered_facts=remembered_facts,
     )
-    log(4, "Dani's Writer", f"Draft created with strict human-voice protocols & {profile.display_name} phrasing rules.", status="success")
+    if not planned:
+        log(4, "Dani's Writer", f"Draft created with strict human-voice protocols & {profile.display_name} phrasing rules.", status="success")
 
     # Step 2.5: Cover Letter Generation (§4.4 & Acceptance Criteria #3)
     # If target ATS actively scores cover letters (e.g. Greenhouse, Taleo), generate one before Auditor runs

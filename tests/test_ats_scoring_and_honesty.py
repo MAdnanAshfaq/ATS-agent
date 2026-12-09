@@ -148,7 +148,8 @@ class TestEngineKeywordCoverage(unittest.TestCase):
     def _run(self, custom_bullets=""):
         import os
         import danis_engine
-        with patch.dict(os.environ, {"RECRUITER_REVIEW": "0"}), \
+        # The single-pass writer path (the planned writer has its own tests).
+        with patch.dict(os.environ, {"RECRUITER_REVIEW": "0", "PLANNED_WRITER": "0"}), \
              patch.object(danis_engine, "get_gemini_client", return_value=None), \
              patch.object(danis_engine, "run_writer_phase", side_effect=self._writer_draft), \
              patch.object(danis_engine, "_call_json_llm", side_effect=self._weave), \
