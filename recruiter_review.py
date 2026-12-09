@@ -104,7 +104,8 @@ For each flag:
 - "action": "rewrite" (you give the replacement), "remove" (the line should go), or "candidate" (only the candidate
   can fix it: a real metric, or experience the master does not show).
 - "rewrite": for "rewrite", the full replacement line. Build it ONLY from facts in the master resume (same role):
-  keep its real tools, numbers and domain, keep every job keyword the original line had, plain past tense, one
+  keep its real tools, numbers and domain, keep every job keyword the original line had (except, for a
+  "credibility" flag, a tool that role's master bullets never show: leave that one out), plain past tense, one
   sentence, under 28 words. NEVER invent a number, tool, title, employer or years. NEVER write a placeholder.
   NEVER copy the job posting's wording. If a fix would need a fact the master does not give, use "candidate".
 - "ask": for "candidate", the one question to ask them (e.g. "How many claims per month did this pipeline load?").
@@ -226,9 +227,22 @@ _LEAD_CLAIM = re.compile(r"^\s*(?:led|lead|owned|own|architected|drove|spearhead
                          r"championed|founded)\b", re.I)
 
 
+# Reviewer categories that mean "this line claims something the candidate did not do".
+FALSE_CLAIM_CATEGORIES = ("credibility", "padding")
+
+
+def unbacked_in_role(keywords: list[str], line: str, role_master: list[str], confirmed_text: str = "") -> list[str]:
+    """Job keywords in a line that this role's own master bullets (and what the
+    candidate has confirmed) never show: removing them from that line is honest."""
+    if not role_master:
+        return []
+    source = "\n".join(role_master) + "\n" + (confirmed_text or "")
+    return [k for k in keywords if keyword_present(k, line) and not keyword_present(k, source)]
+
+
 def _line_problems(new: str, old: str, where: str, role_master: list[str], master: dict,
                    jd_core: str, keywords: list[str], unshown: Optional[list[str]] = None,
-                   confirmed_text: str = "", role: str = "") -> list[str]:
+                   confirmed_text: str = "", role: str = "", false_claim: bool = False) -> list[str]:
     """Why a proposed line is not acceptable (empty list = acceptable)."""
     why = []
     if where == "summary" and role and rr.summary_claims_unheld_title(new, role, master)             and not rr.summary_claims_unheld_title(old, role, master):
@@ -268,7 +282,10 @@ def _line_problems(new: str, old: str, where: str, role_master: list[str], maste
         why.append("copies the job posting")
     unshown = list(unshown or [])
     # Taking a tool the candidate has not shown out of a line is the fix, not a loss.
-    dropped = [k for k in keywords if k not in unshown and keyword_present(k, old) and not keyword_present(k, new)]
+    # So is taking out a keyword this role's own master bullets never show, when the
+    # reviewer flagged the line as a false claim (AWS written into an Azure-only job).
+    excused = set(unshown) | set(unbacked_in_role(keywords, old, role_master, confirmed_text) if false_claim else [])
+    dropped = [k for k in keywords if k not in excused and keyword_present(k, old) and not keyword_present(k, new)]
     claims = [k for k in unshown if keyword_present(k, new)]
     if claims:
         why.append("claims a tool your master resume does not show: " + ", ".join(claims))
@@ -303,6 +320,7 @@ def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], m
             len([k for k in rep["keywords_skills_only"] if k in must_have])
 
     for f in [f for f in rev.get("flags") or [] if f["action"] in ("rewrite", "remove")][:MAX_FIXES]:
+        excused: list[str] = []  # must-haves this fix may honestly move to Skills only
         loc = locate(current, f["line"])
         if loc is None:
             rejected.append({**f, "why": "could not find that line in the resume"})
@@ -319,10 +337,15 @@ def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], m
                 del roles[i]["bullets"][j]
             else:
                 mb = [str(b) for b in (master_roles[i].get("bullets") or [])] if i < len(master_roles) else []
-                why = _line_problems(f["rewrite"], old, "bullet", mb, master, jd_core, keywords, unshown_tools, confirmed_text, role)
+                false_claim = f.get("category") in FALSE_CLAIM_CATEGORIES
+                why = _line_problems(f["rewrite"], old, "bullet", mb, master, jd_core, keywords, unshown_tools, confirmed_text, role,
+                                     false_claim=false_claim)
                 if why:
                     rejected.append({**f, "why": "; ".join(why)})
                     continue
+                if false_claim:
+                    excused = [k for k in unbacked_in_role(keywords, old, mb, confirmed_text)
+                               if not keyword_present(k, f["rewrite"])]
                 roles[i]["bullets"][j] = f["rewrite"]
         elif loc[0] == "summary":
             _, a, b = loc
@@ -351,10 +374,15 @@ def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], m
 
         cand = shape_fn(cand)
         new_report = report_fn(cand)
-        worse = (new_report["counts"]["blocker"] > report["counts"]["blocker"]
-                 or must_gaps(new_report) > must_gaps(report)
+        # A must-have that leaves a line only because that role never did it is a
+        # credibility fix: it stays in Skills, and that move alone is not "worse".
+        moved = [k for k in must_have if k in new_report["keywords_skills_only"]
+                 and k not in report["keywords_skills_only"]]
+        honest_move = bool(moved) and set(moved) <= set(excused)
+        worse = (new_report["counts"]["blocker"] > report["counts"]["blocker"] + (1 if honest_move else 0)
+                 or must_gaps(new_report) > must_gaps(report) + (len(moved) if honest_move else 0)
                  or len(new_report["keywords_missing"]) > len(report["keywords_missing"])
-                 or new_report["counts"]["pipeline_fixable"] > report["counts"]["pipeline_fixable"])
+                 or new_report["counts"]["pipeline_fixable"] > report["counts"]["pipeline_fixable"] + (1 if honest_move else 0))
         if worse:
             rejected.append({**f, "why": "it would make the measured checks worse (lost keyword or new issue)"})
             continue

@@ -299,6 +299,8 @@ def run_writer_phase(
     unshown_tools: Optional[list[str]] = None,
     show_in_work: Optional[list[str]] = None,
     unbacked_themes: Optional[list[str]] = None,
+    lessons: str = "",
+    remembered_facts: str = "",
 ) -> dict[str, Any]:
     """
     Role 2: Writer.
@@ -326,6 +328,14 @@ The user explicitly wants these accomplishments/responsibilities added into thei
 {custom_bullets.strip()}
 Weave these points into the candidate's recent work experience bullets, writing them in an active, specific voice that fits the candidate's field.
 """
+
+    facts_section = ""
+    if remembered_facts and remembered_facts.strip():
+        facts_section = f"""
+FACTS THE CANDIDATE CONFIRMED EARLIER (true; use them as evidence in the role they belong to where they fit this job, never stretch them):
+{remembered_facts.strip()}
+"""
+    lessons_section = f"\n{lessons.strip()}\n" if lessons and lessons.strip() else ""
 
     context_section = ""
     if keyword_contexts:
@@ -485,9 +495,11 @@ HARD REQUIREMENTS FROM THE JD:
 {json.dumps(research_rubric.get("hard_requirements", []), ensure_ascii=False)}
 {context_section}
 {custom_section}
+{facts_section}
 MASTER RESUME:
 {json.dumps({k: v for k, v in base_resume.items() if not str(k).startswith('_')}, ensure_ascii=False, separators=(',', ':'))}
 
+{lessons_section}
 Write the tailored resume JSON now."""
 
     from gemini_client import (
@@ -984,6 +996,8 @@ def execute_danis_engine_pipeline(
     keyword_contexts: Optional[dict[str, str]] = None,
     ats_profile: Any = None,
     target_keywords: Optional[list[str]] = None,
+    lessons: str = "",
+    remembered_facts: str = "",
 ) -> dict[str, Any]:
     """
     Main Orchestrator for Dani's Multi-Agent Engine.
@@ -1007,6 +1021,9 @@ def execute_danis_engine_pipeline(
         print(f"[Dani's Engine] [{status.upper()}] Step {step}: {title} — {desc}")
 
     client = get_gemini_client()
+    # What the candidate has confirmed (this run's experience notes plus facts they
+    # told HollaBuddy before) counts as evidence in every check below.
+    confirmed = "\n".join(t.strip() for t in (custom_bullets, remembered_facts) if t and t.strip())
     all_targets = list(dict.fromkeys(
         [str(k).strip() for k in (target_keywords or []) if str(k).strip()]
         + [str(k).strip() for k in (missing_keywords or []) if str(k).strip()]
@@ -1016,7 +1033,7 @@ def execute_danis_engine_pipeline(
     import resume_rules as rr
     from ats_scoring import resume_json_text as _rjt
     tiers = rr.split_keyword_tiers(all_targets, jd_text, master_text=_rjt(base_resume or {}),
-                                   confirmed_text=custom_bullets or "")
+                                   confirmed_text=confirmed)
     must_have, nice_to_have = tiers["must_have"], tiers["nice_to_have"]
     unconfirmed_tools = tiers["unconfirmed_tools"]
     skills_only = tiers["skills_only"]
@@ -1031,7 +1048,7 @@ def execute_danis_engine_pipeline(
     core_themes = rr.extract_core_themes(jd_text, company=company)
     # Only themes the candidate's history supports are written in; the rest (e.g.
     # mentoring for someone who never mentored) would be invented, so they are asked.
-    unbacked_themes = rr.unsupported_themes(base_resume, core_themes, custom_bullets or "")
+    unbacked_themes = rr.unsupported_themes(base_resume, core_themes, confirmed)
     core_themes = [t for t in core_themes if t not in unbacked_themes]
     show_in_work = tiers.get("show_in_work") or []
     if unbacked_themes or show_in_work:
@@ -1074,6 +1091,8 @@ def execute_danis_engine_pipeline(
         unshown_tools=unconfirmed_tools,
         show_in_work=show_in_work,
         unbacked_themes=unbacked_themes,
+        lessons=lessons,
+        remembered_facts=remembered_facts,
     )
     log(4, "Dani's Writer", f"Draft created with strict human-voice protocols & {profile.display_name} phrasing rules.", status="success")
 
@@ -1284,7 +1303,7 @@ def execute_danis_engine_pipeline(
         from ats_scoring import resume_prose_text
         resume, restored = rr.restore_dropped_master_bullets(resume, base_resume, must_have, nice_to_have, core_themes)
         shaped, notes = rr.apply_system_rules(resume, base_resume, keywords=all_targets, jd_text=jd_text, role=role,
-                                              confirmed_text=custom_bullets or "", tiers=tiers)
+                                              confirmed_text=confirmed, tiers=tiers)
         notes = restored + notes
         if notes:
             log(5, "System Rules", " ".join(dict.fromkeys(notes)), status="success")
@@ -1303,7 +1322,12 @@ def execute_danis_engine_pipeline(
     # delivery, so a later audit does not rediscover it.
     from resume_report import build_resume_report
     report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
-                                 confirmed_text=custom_bullets or "")
+                                 confirmed_text=confirmed)
+
+    # What the writer's draft got wrong before anything fixed it: the system learns
+    # from this (tailoring_memory) so the next draft does not repeat it.
+    draft_findings = [{"category": f["category"], "fix": f["fix"], "issue": f["issue"][:300]}
+                      for f in report["findings"] if f["fix"] == "pipeline"]
 
     def _must_gaps(rep: dict) -> int:
         return len([k for k in rep["keywords_missing"] if k in must_have]) + \
@@ -1322,7 +1346,7 @@ def execute_danis_engine_pipeline(
             if n_fixed:
                 unstuffed = _shape(unstuffed)
                 un_report = build_resume_report(unstuffed, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
-                                 confirmed_text=custom_bullets or "")
+                                 confirmed_text=confirmed)
                 if _must_gaps(un_report) <= _must_gaps(report) and un_report["counts"]["blocker"] <= report["counts"]["blocker"] \
                         and un_report["counts"]["pipeline_fixable"] < report["counts"]["pipeline_fixable"]:
                     merged, report = unstuffed, un_report
@@ -1354,7 +1378,7 @@ def execute_danis_engine_pipeline(
                                   base_resume=base_resume)
         candidate = _shape(_merge_text_edits(merged, edited))
         new_report = build_resume_report(candidate, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
-                                 confirmed_text=custom_bullets or "")
+                                 confirmed_text=confirmed)
         lost_kw = len(new_report["keywords_missing"]) > len(report["keywords_missing"]) or \
             _must_gaps(new_report) > _must_gaps(report)
         if lost_kw:
@@ -1368,7 +1392,7 @@ def execute_danis_engine_pipeline(
                 repaired = _shape(deterministic_voice_cleanup(
                     run_keyword_weave_phase(candidate, lost, keyword_contexts=keyword_contexts, role=role, company=company)))
                 rep2 = build_resume_report(repaired, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
-                                 confirmed_text=custom_bullets or "")
+                                 confirmed_text=confirmed)
                 if _must_gaps(rep2) <= _must_gaps(report) and len(rep2["keywords_missing"]) <= len(report["keywords_missing"]):
                     candidate, new_report, lost_kw = repaired, rep2, False
         improved = (new_report["counts"]["blocker"] <= report["counts"]["blocker"]
@@ -1399,14 +1423,14 @@ def execute_danis_engine_pipeline(
             merged, recruiter_summary = recruiter_review.run(
                 merged, base_resume, jd_text=jd_text, role=role, company=company, keywords=all_targets,
                 must_have=must_have, shape_fn=_shape, unshown_tools=unconfirmed_tools,
-                confirmed_text=custom_bullets or "",
+                confirmed_text=confirmed,
                 report_fn=lambda r: build_resume_report(r, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
-                                 confirmed_text=custom_bullets or ""),
+                                 confirmed_text=confirmed),
                 log=lambda msg, status="working": log(6, "Recruiter Review", msg,
                                                       data=None, status=status))
             if recruiter_summary:
                 report = build_resume_report(merged, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
-                                 confirmed_text=custom_bullets or "")
+                                 confirmed_text=confirmed)
                 log(6, "Recruiter Review", "Review complete.", data={"recruiter_review": recruiter_summary},
                     status="success" if not recruiter_summary["remaining"] else "warning")
         except Exception as review_err:
@@ -1427,6 +1451,7 @@ def execute_danis_engine_pipeline(
         "skills_only": absent,
     }
     merged["_report"] = report
+    merged["_draft_findings"] = draft_findings
     if recruiter_summary:
         merged["_recruiter_review"] = recruiter_summary
     return merged

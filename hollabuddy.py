@@ -50,6 +50,11 @@ You have direct access to the candidate's authentic master resume profile, their
 ### LIVE REVIEW & FIX RUN FOR THIS MESSAGE (the system just ran this on the current resume and job description):
 {live_review}
 
+### WHAT THE SYSTEM HAS LEARNED ABOUT THIS CANDIDATE (from earlier runs and chats):
+{memory}
+- When this message's facts were SAVED, say so in one short line ("Saved: every future resume will use this."), so they know they will not be asked again.
+- Every "fix the rest" teaches the writer: the fixes that pass the rules are kept as examples, and the mistakes drafts keep making are given to the writer before the next run. When the candidate asks why issues keep appearing, or whether the system learns, answer from this section (the recurring mistakes and the draft-issue average), never in general terms.
+
 ### YOUR OPERATIONAL PRINCIPLES:
 1. **AUTHENTIC GROUNDING & DUAL-RESUME AWARENESS (Rule 0)**:
    - Ground every claim, year of experience, tool, and metric in the candidate's actual master resume above.
@@ -150,6 +155,7 @@ def chat_with_hollabuddy(
     application_history: list[dict[str, Any]] | None = None,
     measured_report: dict[str, Any] | None = None,
     live_review: str | None = None,
+    memory: str | None = None,
 ) -> dict[str, Any]:
     """
     Generate an instant response from HollaBuddy using the candidate's master resume,
@@ -270,6 +276,7 @@ def chat_with_hollabuddy(
         pipeline_status=pipeline_status_str,
         measured_report=report_str,
         system_overview=system_overview(),
+        memory=memory or "Nothing learned yet.",
         live_review=live_review or "Not run for this message (it runs when the candidate asks about fit, ATS, interview chances or problems, and a tailored resume plus job description are loaded).",
     )
     # Audit-style questions are answered from measurements, so keep the model

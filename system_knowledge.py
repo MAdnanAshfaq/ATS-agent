@@ -66,6 +66,16 @@ _PIPELINE = """HOW A RESUME IS MADE (the pipeline you are part of):
 Afterwards HollaBuddy (the chat copilot) can review again, apply fixes, refine lines on request, write cover letters
 and answer application questions, all under the same rules.
 
+HOW THE SYSTEM LEARNS (per candidate, tailoring_memory):
+- Every run records what the Writer's draft got wrong before steps 6-7 fixed it. Mistakes that keep coming back
+  (2+ of the last 10 drafts) are given to the Writer of the next run as short lessons, with a real fix from this
+  candidate's own earlier resumes as the example, so each draft starts closer to clean.
+- "Fix the rest" in HollaBuddy is part of this loop: its fixes that pass the rules become examples for the Writer.
+- What the candidate tells HollaBuddy about their own work (a tool they used, a real result, work they led) is
+  saved and used as fact by every later resume, so they are asked once, not on every job. They can see and remove
+  saved facts (GET /api/tailoring-memory).
+- Checks are never relaxed by learning: every run is still measured and fixed in full.
+
 WHO FIXES WHAT (every finding in the Resume Report says which):
 - "pipeline": the system fixes it automatically.
 - "master": it comes from the master resume (title, dates, template, missing real numbers): change it there.

@@ -995,6 +995,10 @@ def summary_claims_unheld_title(summary: str, role: str, master: dict) -> str:
     if not role_l or not titles or any(role_l in t.lower() or t.lower() in role_l for t in titles):
         return ""
     opening = " ".join(re.findall(r"[A-Za-z][\w&/+-]*", summary or "")[:8]).lower()
+    # Opening with a title they really hold ("Senior Data Engineer" for a "Lead Data
+    # Engineer" job) is honest, even though the target's core words are in it.
+    if any(t.lower() in opening for t in titles):
+        return ""
     core = re.sub(r"^(senior|junior|lead|staff|principal|sr\.?|jr\.?)\s+", "", role_l)
     if core and core in opening:
         return titles[0]

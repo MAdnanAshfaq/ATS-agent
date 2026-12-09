@@ -214,6 +214,16 @@ CREATE TABLE IF NOT EXISTS outreach_campaigns (
     PRIMARY KEY (username, job_key)
 );
 
+-- What the system has learned per user, one JSON document per name
+-- (e.g. "tailoring": recurring draft mistakes and facts the candidate confirmed).
+CREATE TABLE IF NOT EXISTS user_memory (
+    username        VARCHAR(50) REFERENCES users(username) ON DELETE CASCADE,
+    name            VARCHAR(40) NOT NULL,
+    data            TEXT NOT NULL DEFAULT '{}',
+    updated_at      TIMESTAMP DEFAULT NOW(),
+    PRIMARY KEY (username, name)
+);
+
 CREATE INDEX IF NOT EXISTS idx_job_history_username ON job_history(username);
 CREATE INDEX IF NOT EXISTS idx_job_history_created ON job_history(created_at DESC);
 """
@@ -983,3 +993,74 @@ def db_put_jd_cache(cache_key: str, payload: dict, replace: bool = False) -> boo
         return False
     finally:
         release_conn(conn)
+
+
+# ── Per-user memory documents ──────────────────────────────────────────────────
+
+def db_get_user_memory(username: str, name: str) -> Optional[dict]:
+    """The stored JSON document, {} when there is none, None when the DB failed."""
+    conn = get_conn()
+    if not conn:
+        return None
+    is_bad = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT data FROM user_memory WHERE username = %s AND name = %s", (username, name))
+            row = cur.fetchone()
+        return json.loads(row[0]) if row and row[0] else {}
+    except Exception as e:
+        is_bad = True
+        logger.warning(f"[DB] get_user_memory error: {e}")
+        return None
+    finally:
+        release_conn(conn, is_bad=is_bad)
+
+
+def db_put_user_memory(username: str, name: str, data: dict) -> bool:
+    conn = get_conn()
+    if not conn:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO user_memory (username, name, data, updated_at)
+                VALUES (%s, %s, %s, NOW())
+                ON CONFLICT (username, name) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()
+                """,
+                (username, name, json.dumps(data, ensure_ascii=False)),
+            )
+        conn.commit()
+        return True
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"[DB] put_user_memory error: {e}")
+        return False
+    finally:
+        release_conn(conn)
+
+
+def db_recent_run_data(username: str, limit: int = 10) -> list:
+    """The newest runs' saved data for a user (newest first), for learning."""
+    conn = get_conn()
+    if not conn:
+        return []
+    is_bad = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT run_data FROM job_history WHERE username = %s ORDER BY created_at DESC LIMIT %s",
+                        (username, int(limit)))
+            rows = cur.fetchall()
+        out = []
+        for (raw,) in rows:
+            try:
+                out.append(json.loads(raw) if raw else {})
+            except Exception:
+                continue
+        return out
+    except Exception as e:
+        is_bad = True
+        logger.warning(f"[DB] recent_run_data error: {e}")
+        return []
+    finally:
+        release_conn(conn, is_bad=is_bad)

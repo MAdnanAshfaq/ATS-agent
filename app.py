@@ -3994,6 +3994,26 @@ def download_launcher():
     return jsonify({"error": "Start_Agent.bat not found"}), 404
 
 
+@app.route("/api/tailoring-memory", methods=["GET"])
+@login_required
+def tailoring_memory_get():
+    """What the system has learned for this user: the mistakes its drafts keep
+    making (given to the writer) and the facts they confirmed to HollaBuddy."""
+    import tailoring_memory as _tm
+    return jsonify({"success": True, **_tm.summary(_tm.load(current_user.username, get_user_output_dir()))})
+
+
+@app.route("/api/tailoring-memory/facts/<int:index>", methods=["DELETE"])
+@login_required
+def tailoring_memory_forget_fact(index):
+    """Forget one confirmed fact (e.g. one taken from a message by mistake)."""
+    import tailoring_memory as _tm
+    removed = _tm.update(current_user.username, get_user_output_dir(), lambda m: _tm.forget_fact(m, index))
+    if not removed:
+        return jsonify({"success": False, "error": "No such fact."}), 404
+    return jsonify({"success": True})
+
+
 @app.route("/api/hollabuddy/chat", methods=["POST"])
 @login_required
 def hollabuddy_chat():
@@ -4169,15 +4189,33 @@ def hollabuddy_chat():
     # the system reviews the current resume against the job AND fixes it, the same
     # way the pipeline's final steps do, before HollaBuddy answers.
     live_review_text, review_result = None, None
+    # What the candidate states about their own work in this message (a tool they
+    # used, a real result, work they led) is remembered for every later resume, so
+    # "fix the rest" and the next run do not ask for it again.
+    import tailoring_memory as _tm
+    _mem_user = getattr(current_user, "username", "") if current_user.is_authenticated else ""
+    _mem_dir = get_user_output_dir() if current_user.is_authenticated else None
+    # Only from the candidate's own short messages: a long paste (another AI's or a
+    # recruiter's critique) can hold first-person sentences that are not theirs.
+    _told = _confirmations_in(message, []) if len(message or "") <= _MAX_FACT_MESSAGE else ""
+    remembered_now = []
+    if _told and (_mem_user or _mem_dir):
+        remembered_now = _tm.update(_mem_user, _mem_dir, lambda m: _tm.add_facts(m, _told)) or []
+    _memory = _tm.load(_mem_user, _mem_dir) if (_mem_user or _mem_dir) else _tm.empty()
     if drafted_resume and _is_review_question(message):
         try:
+            _said = "\n".join(t for t in (_confirmations_in(message, history), _tm.facts_text(_memory)) if t)
             review_result = _review_and_fix_for_chat(
                 drafted_resume, base_resume, company, role, url, jd_text, pipeline_state, cached_user_history,
-                user_settings, confirmed_text=_confirmations_in(message, history))
+                user_settings, confirmed_text=_said)
             if review_result:
                 from recruiter_review import review_as_text
                 live_review_text = review_as_text(review_result)
                 measured_report = review_result.get("report_after") or measured_report
+                # Fixes that passed the rules become examples for the writer next time.
+                _fixed = (review_result.get("review") or {}).get("fixed")
+                if _fixed and (_mem_user or _mem_dir):
+                    _tm.update(_mem_user, _mem_dir, lambda m: _tm.add_examples(m, _fixed))
         except Exception as rv_err:
             logging.warning(f"[HollaBuddy] Review & fix failed: {rv_err}")
     res = chat_with_hollabuddy(
@@ -4191,6 +4229,7 @@ def hollabuddy_chat():
         application_history=application_history,
         measured_report=measured_report,
         live_review=live_review_text,
+        memory=_tm.memory_as_text(_memory, remembered_now),
     )
     res["action"] = _resolve_chat_action(res.get("action"), message, drafted_resume, review_result, company, role)
     if review_result and review_result.get("review"):
@@ -4263,6 +4302,9 @@ _TOLD_RESULT = re.compile(
     re.I)
 _TOLD_OWNERSHIP = re.compile(r"\b(?:i|we)\s+(?:\w+\s+)?(?:led|owned|own|architected|designed|drove|spearheaded|"
                              r"directed|managed|headed|standardi[sz]ed|founded)\b[^.?!\n]*", re.I)
+
+
+_MAX_FACT_MESSAGE = 600  # characters; longer messages are treated as pasted text, not saved as facts
 
 
 def _confirmations_in(message: str, history: list) -> str:
@@ -5401,8 +5443,14 @@ def refine_resume_api():
             try:
                 import resume_rules as _rr
                 _kws = _stored_job_keywords(company)
+                try:
+                    import tailoring_memory as _tm
+                    _facts = _tm.facts_text(_tm.load(getattr(current_user, "username", ""), get_user_output_dir()))
+                except Exception:
+                    _facts = ""
                 refined_resume, _notes = _rr.apply_system_rules(
-                    refined_resume, base_resume, keywords=_kws, jd_text=jd_text, confirmed_text=instruction, role=role or "")
+                    refined_resume, base_resume, keywords=_kws, jd_text=jd_text,
+                    confirmed_text="\n".join(t for t in (instruction, _facts) if t), role=role or "")
                 if _notes:
                     change_summary = f"{change_summary} System rules: {' '.join(dict.fromkeys(_notes))}"
             except Exception as _rule_err:
@@ -6583,6 +6631,23 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
         except Exception as ctx_err:
             print(f"[Pipeline] Keyword context extraction note: {ctx_err}")
 
+        # What the system has learned from this candidate's earlier runs: mistakes
+        # its drafts keep making (given to the writer) and facts they confirmed.
+        import tailoring_memory as _tm
+        _memory = _tm.load_for_run(user_username, _output_dir)
+        _lessons = _tm.writer_block(_memory)
+        _facts = _tm.facts_text(_memory)
+        _confirmed = "\n".join(t.strip() for t in (custom_bullets, _facts) if t and t.strip())
+        if _lessons or _facts:
+            _rec = _tm.recurring(_memory)
+            send_log(4, "Learned From Your Runs",
+                     (f"Your last {_rec[0][2]} drafts kept needing the same fixes, so the writer is told to avoid them: "
+                      + ", ".join(f"{_tm.LESSONS_SHORT.get(l, l)} ({n}/{t})" for l, n, t in _rec[:_tm.MAX_LESSONS]) + ". "
+                      if _rec else "")
+                     + (f"Using {len(_memory['facts'])} fact(s) you confirmed to HollaBuddy before." if _facts else ""),
+                     data={"lessons": [l for l, _, _ in _rec[:_tm.MAX_LESSONS]], "facts": [f["text"] for f in _memory["facts"]]},
+                     status="success")
+
         if engine_mode == "danis_engine":
             send_log(4, "Dani's Multi-Agent Engine", "Launching 4-role team: Researcher → Writer (Rules 0–16) → Auditor → Editor...", status="working")
             from danis_engine import execute_danis_engine_pipeline
@@ -6597,6 +6662,8 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                 keyword_contexts=keyword_contexts,
                 ats_profile=ats_profile,
                 target_keywords=target_keywords,
+                lessons=_lessons,
+                remembered_facts=_facts,
             )
             _va = cleaned_resume.get("_voice_audit") or {}
             _aa = cleaned_resume.get("_ats_audit") or {}
@@ -6887,7 +6954,7 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                     docx_path=doc_path if after_eval.get("source") == "delivered_docx" else None,
                     jd_text=jd_text,
                     company=company,
-                    confirmed_text=custom_bullets or "",
+                    confirmed_text=_confirmed,
                 )
                 _c = final_report["counts"]
                 send_log(7, "Resume Report",
@@ -6900,6 +6967,20 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                 print(f"[Pipeline] Resume report note: {_rep_err}")
             cleaned_resume.pop("_report", None)
             recruiter_review_summary = cleaned_resume.pop("_recruiter_review", None)
+            _draft_findings = cleaned_resume.pop("_draft_findings", None)
+            if _draft_findings is not None:
+                # Learn from this run: what the writer's draft got wrong and the real
+                # fixes the review made, so the next draft starts from them.
+                _prev_avg = _tm.draft_trend(_memory)
+                _tm.update(user_username, _output_dir, lambda m: _tm.record_run(
+                    m, draft_findings=_draft_findings, final_findings=(final_report or {}).get("findings"),
+                    fixed=(recruiter_review_summary or {}).get("fixed"), company=company, role=role))
+                send_log(7, "Learning",
+                         f"The writer's draft needed {len(_draft_findings)} fix(es) before delivery"
+                         + (f" (your previous runs averaged {_prev_avg})" if _prev_avg is not None else "")
+                         + ". Saved what was fixed so the next draft avoids it.",
+                         data={"draft_issues": len(_draft_findings), "previous_avg": _prev_avg},
+                         status="success")
 
             # Keyword lists shown in the UI describe the delivered file.
             embedded_keywords = [k for k in missing_keywords if k in after_eval["matched"]]
