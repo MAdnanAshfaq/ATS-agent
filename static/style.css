@@ -6904,3 +6904,36 @@ select.config-input option { background: var(--card); color: var(--t0); }
   .rp-list { padding-left: 32px; }
   .results-dashboard .keywords-summary-section { grid-template-columns: 1fr; }
 }
+
+/* ── What HollaBuddy remembers (tailoring memory) ───────────────────────── */
+.hb-memory-panel {
+  padding: 8px 14px 10px;
+  background: rgba(0,0,0,0.2);
+  border-bottom: 1px solid rgba(255,255,255,0.05);
+  font-size: 0.76rem;
+  max-height: 260px;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.hb-memory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  color: #38bdf8;
+  margin-bottom: 6px;
+}
+.hb-memory-head span { display: flex; align-items: center; gap: 6px; }
+.hb-memory-section { margin: 8px 0 4px; color: #94a3b8; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.04em; font-size: 0.66rem; }
+.hb-memory-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.hb-memory-item { display: flex; align-items: flex-start; gap: 8px; padding: 5px 8px; border-radius: 6px;
+  background: rgba(255,255,255,0.04); color: var(--t0); line-height: 1.4; }
+.hb-memory-item .hb-memory-text { flex: 1; }
+.hb-memory-item .hb-memory-meta { display: block; color: #64748b; font-size: 0.68rem; margin-top: 2px; }
+.hb-memory-forget { background: none; border: none; color: #64748b; cursor: pointer; padding: 2px 4px; }
+.hb-memory-forget:hover { color: #ef4444; }
+.hb-memory-empty { color: #64748b; line-height: 1.5; }
+html[data-theme="light"] .hb-memory-panel { background: #F8FAFC; border-bottom: 1px solid #E2E8F0; }
+html[data-theme="light"] .hb-memory-item { background: #EEF2F7; }
+html[data-theme="light"] .hb-memory-section { color: #475569; }

@@ -7000,6 +7000,93 @@ function toggleHollaBuddy(forceOpen, evt) {
 }
 
 /**
+ * "What I remember about you": the facts the candidate confirmed to HollaBuddy
+ * (each future resume uses them as evidence; any can be forgotten) and the
+ * mistakes past drafts kept making (the writer is told to avoid them).
+ */
+function toggleHollaBuddyMemory(show) {
+  const panel = document.getElementById("hb-memory-panel");
+  if (!panel) return;
+  const open = typeof show === "boolean" ? show : panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !open);
+  if (open) loadHollaBuddyMemory();
+}
+
+async function loadHollaBuddyMemory() {
+  const body = document.getElementById("hb-memory-body");
+  if (!body) return;
+  const node = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;   // user text: never parsed as HTML
+    return n;
+  };
+  body.replaceChildren(node("div", "hb-memory-empty", "Loading…"));
+  let data;
+  try {
+    const res = await fetch("/api/tailoring-memory");
+    data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
+  } catch (e) {
+    body.replaceChildren(node("div", "hb-memory-empty", "Could not load what I remember right now."));
+    return;
+  }
+  const parts = [];
+  parts.push(node("div", "hb-memory-section", "Facts you told me"));
+  if (data.facts && data.facts.length) {
+    const list = node("ul", "hb-memory-list");
+    data.facts.forEach(f => {
+      const li = node("li", "hb-memory-item");
+      const text = node("span", "hb-memory-text", f.text);
+      text.appendChild(node("span", "hb-memory-meta", "Used as evidence in every new resume"));
+      const btn = node("button", "hb-memory-forget");
+      btn.type = "button";
+      btn.title = "Forget this";
+      btn.innerHTML = '<i class="fa-solid fa-trash-can"></i>';
+      btn.onclick = () => forgetHollaBuddyFact(f.index, f.text);
+      li.append(text, btn);
+      list.appendChild(li);
+    });
+    parts.push(list);
+  } else {
+    parts.push(node("div", "hb-memory-empty",
+      "Nothing yet. Tell me in chat what you did (\"I used Airflow at Acme\", \"the migration cut load time from 6 h to 2 h\") and every future resume can use it."));
+  }
+  parts.push(node("div", "hb-memory-section", "Mistakes your past drafts kept making"));
+  if (data.lessons && data.lessons.length) {
+    const list = node("ul", "hb-memory-list");
+    data.lessons.forEach(l => {
+      const li = node("li", "hb-memory-item");
+      const text = node("span", "hb-memory-text", l.lesson);
+      text.appendChild(node("span", "hb-memory-meta",
+        `Seen in ${l.seen_in} of the last ${l.of_runs} runs. The writer is now told to avoid it.`));
+      li.appendChild(text);
+      list.appendChild(li);
+    });
+    parts.push(list);
+  } else {
+    parts.push(node("div", "hb-memory-empty", data.runs ? "No repeated mistakes in your recent runs." :
+      "I learn this from your tailoring runs."));
+  }
+  if (typeof data.draft_issues_avg === "number") {
+    parts.push(node("div", "hb-memory-empty",
+      `Recent drafts needed about ${data.draft_issues_avg} fix(es) each before delivery.`));
+  }
+  body.replaceChildren(...parts);
+}
+
+async function forgetHollaBuddyFact(index, text) {
+  if (!confirm(`Forget this?\n\n"${text}"\n\nNew resumes will no longer use it.`)) return;
+  try {
+    const res = await fetch(`/api/tailoring-memory/facts/${index}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (e) {
+    alert("Could not forget that fact right now. Please try again.");
+  }
+  loadHollaBuddyMemory();
+}
+
+/**
  * Live-ping /api/gemini/health and render a per-key status bar
  * inside the HollaBuddy drawer header.
  */

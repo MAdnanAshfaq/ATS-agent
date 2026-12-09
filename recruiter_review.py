@@ -101,8 +101,10 @@ Flag every problem a careful reviewer would raise, for example:
 For each flag:
 - "line": copy the EXACT text from the tailored resume (a full bullet, a summary sentence, or one Skills item).
   Use "" only for something missing from the resume.
-- "action": "rewrite" (you give the replacement), "remove" (the line should go), or "candidate" (only the candidate
-  can fix it: a real metric, or experience the master does not show).
+- "action": "rewrite" (you give the replacement), "remove" (the line should go), "add" (real work from the master
+  resume that the tailored resume dropped: "where" is that role's company, "line" is "", and "rewrite" is the bullet,
+  built only from that master bullet), or "candidate" (only the candidate can fix it: a real metric, or experience
+  the master does not show).
 - "rewrite": for "rewrite", the full replacement line. Build it ONLY from facts in the master resume (same role):
   keep its real tools, numbers and domain, keep every job keyword the original line had (except, for a
   "credibility" flag, a tool that role's master bullets never show: leave that one out), plain past tense, one
@@ -165,7 +167,7 @@ def normalize_review(raw: Any) -> Optional[dict]:
             "where": str(f.get("where") or "").strip(),
             "line": str(f.get("line") or "").strip(),
             "problem": str(f.get("problem") or "").strip(),
-            "action": action if action in ("rewrite", "remove", "candidate") else "candidate",
+            "action": action if action in ("rewrite", "remove", "candidate", "add") else "candidate",
             "rewrite": str(f.get("rewrite") or "").strip(),
             "ask": str(f.get("ask") or "").strip(),
         })
@@ -301,6 +303,49 @@ def _line_problems(new: str, old: str, where: str, role_master: list[str], maste
     return why
 
 
+RESTORE_GROUNDING = 0.4   # a restored bullet must be mostly the master bullet's own words
+
+
+def _evidence_gaps(report: dict) -> int:
+    """How many master bullets the report says no longer show up anywhere."""
+    n = 0
+    for f in report.get("findings") or []:
+        m = re.search(r"(\d+) of your own bullet\(s\) no longer show up", str(f.get("issue") or ""))
+        if f.get("category") == "grounding" and m:
+            n += int(m.group(1))
+    return n
+
+
+def _role_index(roles: list[dict], where: str) -> Optional[int]:
+    w = (where or "").strip().lower()
+    if not w:
+        return None
+    for i, e in enumerate(roles):
+        c = str(e.get("company") or "").strip().lower()
+        if c and (c == w or c in w or w in c):
+            return i
+    return None
+
+
+def restore_problems(f: dict, roles: list[dict], master_roles: list[dict], master: dict, jd_core: str,
+                     keywords: list[str], unshown_tools: Optional[list[str]], confirmed_text: str,
+                     role: str) -> tuple[list[str], Optional[int]]:
+    """Why an "add" (put dropped master work back) cannot be applied, and the role index."""
+    i = _role_index(roles, f.get("where", ""))
+    if i is None or i >= len(master_roles):
+        return ["names no role of the resume to put it back in"], None
+    new = str(f.get("rewrite") or "").strip()
+    mb = [str(b) for b in (master_roles[i].get("bullets") or [])]
+    if len(roles[i].get("bullets") or []) >= rr.role_cap(i, len(mb)):
+        return ["that role is at its bullet limit (ask HollaBuddy to swap it for a weaker bullet)"], i
+    why = _line_problems(new, "", "bullet", mb, master, jd_core, keywords, unshown_tools, confirmed_text, role)
+    if new and rr.bullet_grounding(new, mb) < RESTORE_GROUNDING:
+        why.append("is not real work from that role's master bullets")
+    if any(rr._overlap(new, str(b)) >= rr.NEAR_DUPLICATE for b in roles[i].get("bullets") or []):
+        why.append("repeats a bullet the role already has")
+    return why, i
+
+
 def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], must_have: list[str],
                 jd_text: str, company: str, report_fn: Callable[[dict], dict],
                 shape_fn: Callable[[dict], dict] = lambda r: r,
@@ -319,15 +364,28 @@ def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], m
         return len([k for k in rep["keywords_missing"] if k in must_have]) + \
             len([k for k in rep["keywords_skills_only"] if k in must_have])
 
-    for f in [f for f in rev.get("flags") or [] if f["action"] in ("rewrite", "remove")][:MAX_FIXES]:
+    for f in [f for f in rev.get("flags") or [] if f["action"] in ("rewrite", "remove", "add")][:MAX_FIXES]:
         excused: list[str] = []  # must-haves this fix may honestly move to Skills only
-        loc = locate(current, f["line"])
+        cand = json.loads(json.dumps(current))
+        roles = [e for e in (cand.get("experience") or []) if isinstance(e, dict)]
+        if f["action"] == "add":
+            # Real master work the tailoring dropped: put it back in its own role.
+            why, i = restore_problems(f, roles, master_roles, master, jd_core, keywords, unshown_tools,
+                                      confirmed_text, role)
+            if why:
+                rejected.append({**f, "why": "; ".join(why)})
+                continue
+            roles[i].setdefault("bullets", []).append(f["rewrite"])
+            old = ""
+            loc = ("add",)
+        else:
+            loc = locate(current, f["line"])
         if loc is None:
             rejected.append({**f, "why": "could not find that line in the resume"})
             continue
-        cand = json.loads(json.dumps(current))
-        roles = [e for e in (cand.get("experience") or []) if isinstance(e, dict)]
-        if loc[0] == "bullet":
+        if loc[0] == "add":
+            pass
+        elif loc[0] == "bullet":
             _, i, j = loc
             old = str(roles[i]["bullets"][j])
             if f["action"] == "remove":
@@ -379,17 +437,21 @@ def apply_fixes(resume: dict, master: dict, rev: dict, *, keywords: list[str], m
         moved = [k for k in must_have if k in new_report["keywords_skills_only"]
                  and k not in report["keywords_skills_only"]]
         honest_move = bool(moved) and set(moved) <= set(excused)
+        # Real evidence put back is worth a style nit it may bring (rhythm, impact),
+        # as long as the "your own work is gone" finding really went away.
+        restored = f["action"] == "add" and _evidence_gaps(new_report) < _evidence_gaps(report)
         worse = (new_report["counts"]["blocker"] > report["counts"]["blocker"] + (1 if honest_move else 0)
                  or must_gaps(new_report) > must_gaps(report) + (len(moved) if honest_move else 0)
                  or len(new_report["keywords_missing"]) > len(report["keywords_missing"])
-                 or new_report["counts"]["pipeline_fixable"] > report["counts"]["pipeline_fixable"] + (1 if honest_move else 0))
+                 or new_report["counts"]["pipeline_fixable"] > report["counts"]["pipeline_fixable"]
+                 + (1 if honest_move or restored else 0))
         if worse:
             rejected.append({**f, "why": "it would make the measured checks worse (lost keyword or new issue)"})
             continue
         current, report = cand, new_report
         applied.append({"severity": f["severity"], "category": f["category"], "where": f["where"],
                         "problem": f["problem"], "old": old,
-                        "new": f["rewrite"] if f["action"] == "rewrite" else "(removed)"})
+                        "new": f["rewrite"] if f["action"] in ("rewrite", "add") else "(removed)"})
     return current, applied, rejected
 
 
@@ -537,6 +599,9 @@ def review_as_text(result: dict) -> str:
         if rev["strengths"]:
             lines.append("Strengths: " + "; ".join(rev["strengths"]))
         for f in rev["fixed"]:
+            if not f["old"]:
+                lines.append(f"PUT BACK ({f['category']}): {f['problem']} | restored your own work: \"{f['new'][:140]}\"")
+                continue
             lines.append(f"FIXED ({f['category']}): {f['problem']} | was: \"{f['old'][:140]}\" | now: \"{f['new'][:140]}\"")
         for r in rev["rejected"][:6]:
             lines.append(f"NOT APPLIED (rule check): {r['problem']} | why: {r['why']}")

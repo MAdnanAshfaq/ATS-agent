@@ -281,7 +281,9 @@ RULES FOR EVERY BULLET:
 4. Past tense, starting with a strong verb of what the candidate did. Never start with Helped, Assisted, Supported,
    Participated, Worked on, Executed, Performed or Responsible for. Keep the source's level of ownership: "Built" stays built (never
    "Architected", "Led" or "Spearheaded" unless the source says so), and "with the X team" never becomes "led".
-5. At most {MAX_WORDS} words. One sentence, or two short ones if the source has two separate facts.
+5. At most {MAX_WORDS} words. One sentence, or two short ones if the source has two separate facts. Keep every
+   tool the source names. Vary the length across bullets the way a person writes: some short (10-15 words),
+   some long (20-28 words), never all the same.
 6. Plain words. Never "such as", "e.g.", "experience with", "leveraged", "utilized", "spearheaded".
 7. Vary the opening verbs: no verb opens more than two bullets.
 8. If an item has "fix_this", your last try broke those rules: rewrite it from the source again, fixing them.
@@ -352,8 +354,9 @@ def _nums(text: str) -> set[str]:
 
 
 def check(slot: dict, text: str, p: dict, *, job_keywords: list[str], unshown: list[str],
-          confirmed_text: str = "") -> list[str]:
-    """The rules a rewrite must meet; [] when it passes."""
+          confirmed_text: str = "", tools: Optional[list[str]] = None) -> list[str]:
+    """The rules a rewrite must meet; [] when it passes. `tools` are the candidate's
+    real tools (master skills): one the source names must stay in the rewrite."""
     text = str(text or "").strip()
     if not text:
         return ["empty"]
@@ -361,6 +364,12 @@ def check(slot: dict, text: str, p: dict, *, job_keywords: list[str], unshown: l
     problems = []
     if _words(text) > MAX_WORDS + WORD_SLACK:
         problems.append(f"over {MAX_WORDS} words")
+    gone = [t for t in tools or [] if keyword_present(t, src) and not keyword_present(t, text)]
+    # "Spark SQL" kept as "SQL", or "Fabric Warehouse" inside a longer name, is not a loss.
+    gone = [t for t in gone if not any(keyword_present(t, o) or keyword_present(o, t)
+                                       for o in tools or [] if o != t and keyword_present(o, text))]
+    if gone:
+        problems.append("dropped the source's real tool(s): " + ", ".join(gone))
     for k in p["add"].get(slot["id"], []) + p["keep"].get(slot["id"], []):
         if not keyword_present(k, text):
             problems.append(f'missing the keyword "{k}"')
@@ -447,6 +456,7 @@ def write(master: dict, *, role: str, company: str, must_have: list[str], nice_t
 
     years = rr.career_years(master)
     job_keywords = list(dict.fromkeys(list(must_have) + list(nice_to_have) + list(practices)))
+    tools = [str(s).strip() for s in master.get("skills") or [] if str(s).strip() and len(str(s).split()) <= 4]
     raw = llm(write_prompt(slots, master, p, role=role, company=company, years=years, facts=facts, lessons=lessons),
               temperature=0.3, max_tokens=8192, label="Planned Writer")
     if not isinstance(raw, dict) or not isinstance(raw.get("bullets"), dict):
@@ -458,7 +468,7 @@ def write(master: dict, *, role: str, company: str, must_have: list[str], nice_t
         out = {}
         for s in slots:
             why = check(s, texts.get(s["id"], ""), p, job_keywords=job_keywords, unshown=unshown,
-                        confirmed_text=confirmed_text)
+                        confirmed_text=confirmed_text, tools=tools)
             if why:
                 out[s["id"]] = {"text": texts.get(s["id"], ""), "problems": why}
         return out

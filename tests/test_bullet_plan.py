@@ -127,6 +127,13 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(any("tacked on" in w for w in self.problems(
             "Built nightly claims pipelines in Python loading 2M rows into the warehouse via orchestration.")))
 
+    def test_dropping_a_real_tool_is_caught(self):
+        why = self.problems("Built nightly claims pipelines in Python with orchestration, loading 2M rows.",
+                            tools=["Python", "Airflow", "SQL"])
+        self.assertTrue(any("Airflow" in w for w in why), why)
+        self.assertEqual(self.problems("Built nightly claims pipelines in Python with Airflow orchestration, "
+                                       "loading 2M rows.", tools=["Python", "Airflow", "SQL"]), [])
+
     def test_stacked_practice_is_caught(self):
         plan = {"add": {"r0b0": []}, "may": {"r0b0": ["observability"]}, "keep": {"r0b0": ["Python"]}}
         why = bp.check(self.SLOT, "Built nightly claims pipelines in Python with observability pipeline alerting, "

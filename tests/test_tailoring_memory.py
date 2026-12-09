@@ -3,6 +3,7 @@ become lessons in the next writer prompt, real fixes become its examples, and
 facts the candidate confirms to HollaBuddy are kept for every later resume.
 Also: a recruiter-review fix that takes a false tool claim out of a line is no
 longer rejected as a "dropped keyword"."""
+import json
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -186,6 +187,47 @@ class FalseClaimFixTest(unittest.TestCase):
         self.assertTrue(any("SQL" in w for w in why), why)
 
 
+class RestoreDroppedWorkTest(unittest.TestCase):
+    """The reviewer can put back real master work the tailoring dropped (it used to
+    be lost as "could not find that line": there is no line to quote)."""
+    DROPPED = "Wrote SQL reports on store sales for regional managers."
+
+    def tailored(self, extra=()):
+        t = json.loads(json.dumps(TAILORED))
+        t["experience"][1]["bullets"] = [t["experience"][1]["bullets"][0], *extra]
+        return t
+
+    def add(self, resume, text, where="Shopco"):
+        flag = {"severity": "high", "category": "fit", "where": where, "line": "", "problem": "Master work dropped",
+                "action": "add", "rewrite": text}
+        return rv.apply_fixes(resume, MASTER, {"flags": [flag]}, keywords=KW, must_have=KW,
+                              jd_text=JD, company="Co", report_fn=report_fn)
+
+    def test_dropped_master_bullet_is_put_back_in_its_role(self):
+        out, applied, rejected = self.add(self.tailored(), self.DROPPED)
+        self.assertEqual(len(applied), 1, rejected)
+        self.assertIn(self.DROPPED, out["experience"][1]["bullets"])
+        self.assertEqual(applied[0]["new"], self.DROPPED)
+
+    def test_invented_work_is_not_added(self):
+        _, applied, rejected = self.add(self.tailored(), "Deployed Kubernetes clusters for store sales analytics.")
+        self.assertEqual(applied, [])
+        self.assertIn("not real work", rejected[0]["why"])
+
+    def test_full_role_is_not_overfilled(self):
+        full = self.tailored(extra=["Wrote Python scripts for store inventory checks each week.",
+                                    "Built SQL views of returns by region for the finance team.",
+                                    "Cleaned store sales data in Python before monthly reporting."])
+        _, applied, rejected = self.add(full, self.DROPPED)
+        self.assertEqual(applied, [])
+        self.assertIn("bullet limit", rejected[0]["why"])
+
+    def test_unknown_role_is_rejected(self):
+        _, applied, rejected = self.add(self.tailored(), self.DROPPED, where="Nowhere Inc")
+        self.assertEqual(applied, [])
+        self.assertIn("no role", rejected[0]["why"])
+
+
 
 class SeedTest(unittest.TestCase):
     def test_first_run_learns_from_saved_history(self):
@@ -223,6 +265,27 @@ class SummaryTitleTest(unittest.TestCase):
         import resume_rules as rr
         s = "Lead Data Engineer with 8 years building pipelines on Azure."
         self.assertEqual(rr.summary_claims_unheld_title(s, "Lead Data Engineer", self.M), "Senior Data Engineer")
+
+
+class MemoryApiTest(unittest.TestCase):
+    """The "What I remember about you" panel: list facts, forget one."""
+    def test_list_and_forget_a_fact(self):
+        import app as flask_app
+        user = mock.MagicMock(is_authenticated=True, username="mem_user")
+        user.get_id.return_value = "mem_user"
+        with tempfile.TemporaryDirectory() as d, mock.patch("db.is_db_available", return_value=False), \
+                mock.patch("flask_login.utils._get_user", return_value=user), \
+                mock.patch("app.get_user_output_dir", return_value=Path(d)):
+            tm.update("mem_user", Path(d), lambda m: tm.add_facts(m, "I ran Airflow DAGs at Acme Health.\n"
+                                                                    "The migration cut load time from 6 h to 2 h.", "chat"))
+            client = flask_app.app.test_client()
+            facts = client.get("/api/tailoring-memory").get_json()["facts"]
+            self.assertEqual([f["index"] for f in facts], [0, 1])
+            self.assertEqual(client.delete("/api/tailoring-memory/facts/0").status_code, 200)
+            left = client.get("/api/tailoring-memory").get_json()["facts"]
+            self.assertEqual(len(left), 1)
+            self.assertIn("6 h to 2 h", left[0]["text"])
+            self.assertEqual(client.delete("/api/tailoring-memory/facts/9").status_code, 404)
 
 
 if __name__ == "__main__":

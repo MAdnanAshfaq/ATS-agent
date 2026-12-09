@@ -52,8 +52,16 @@ def _rules() -> str:
 _PIPELINE = """HOW A RESUME IS MADE (the pipeline you are part of):
 1. Analyze: the job description is scraped and its keywords are extracted and split into must-have, nice-to-have,
    tools the candidate has not shown (Skills only) and credentials they do not hold (never added).
-2. Writer: converts the master resume toward the job under the rules below.
-3. Auditor + Editor: voice and ATS-format audit; the Editor fixes flagged lines.
+2. Writer (plan-then-write, bullet_plan): code gives every master bullet its own slot (a long bullet is split when
+   the role has room; two bullets telling one story are merged when it has too many) and decides where each
+   must-have keyword goes: only where an AI ranking says the real work fits, in a role whose dates fit the tool,
+   at most 2 new keywords per bullet, never a tool the candidate has not shown. Job practices are optional and
+   used only where the work really is that practice. The AI then rewrites each slot; code checks every rewrite
+   against its own master bullet (same numbers and tools, no new claims, no inflated ownership, keyword not
+   tacked on), sends failures back once, and otherwise keeps the candidate's own words. If the AI is down, the
+   older single-prompt writer drafts instead.
+3. Auditor + Editor: voice and ATS-format audit; the Editor fixes flagged lines (skipped after the planned writer,
+   whose bullets are already checked; the quality gate handles style notes).
 4. Keyword Weave: puts each missing must-have keyword into the most fitting real bullet.
 5. Shaping (code, no AI): cleans edit debris and placeholders, removes unshown tools from lines, drops duplicate
    bullets, merges duplicate skills, caps padding, trims to the length limits.
@@ -73,7 +81,8 @@ HOW THE SYSTEM LEARNS (per candidate, tailoring_memory):
 - "Fix the rest" in HollaBuddy is part of this loop: its fixes that pass the rules become examples for the Writer.
 - What the candidate tells HollaBuddy about their own work (a tool they used, a real result, work they led) is
   saved and used as fact by every later resume, so they are asked once, not on every job. They can see and remove
-  saved facts (GET /api/tailoring-memory).
+  saved facts in the brain button of the HollaBuddy header ("What I remember about you").
+- The Recruiter Review can put back real master work the tailoring dropped (action "add"), when that role has room.
 - Checks are never relaxed by learning: every run is still measured and fixed in full.
 
 WHO FIXES WHAT (every finding in the Resume Report says which):

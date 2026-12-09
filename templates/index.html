@@ -2723,6 +2723,9 @@
         <button type="button" class="btn-icon-subtle" id="hollabuddy-key-health-btn" onclick="checkHollaBuddyApiHealth()" title="Check API Key Health">
           <i class="fa-solid fa-signal" id="hollabuddy-health-icon"></i>
         </button>
+        <button type="button" class="btn-icon-subtle" id="hollabuddy-memory-btn" onclick="toggleHollaBuddyMemory()" title="What HollaBuddy remembers about you">
+          <i class="fa-solid fa-brain"></i>
+        </button>
         <button type="button" class="btn-icon-subtle" onclick="clearHollaBuddyChat()" title="Clear Chat History">
           <i class="fa-solid fa-rotate-left"></i>
         </button>
@@ -2766,6 +2769,18 @@
       <button type="button" class="hb-health-refresh" onclick="checkHollaBuddyApiHealth()" title="Refresh key health">
         <i class="fa-solid fa-arrows-rotate"></i>
       </button>
+    </div>
+
+    <!-- What HollaBuddy remembers (tailoring_memory): facts you confirmed and the
+         mistakes past drafts kept making, both used by every future resume -->
+    <div class="hb-memory-panel hidden" id="hb-memory-panel">
+      <div class="hb-memory-head">
+        <span><i class="fa-solid fa-brain"></i> What I remember about you</span>
+        <button type="button" class="btn-icon-subtle" onclick="toggleHollaBuddyMemory(false)" title="Close">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <div class="hb-memory-body" id="hb-memory-body"></div>
     </div>
 
     <!-- Quick Suggestion Prompt Chips -->

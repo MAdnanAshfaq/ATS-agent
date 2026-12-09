@@ -1159,8 +1159,14 @@ def execute_danis_engine_pipeline(
         data={"voice_audit": audit_report, "ats_audit": ats_report},
         status="success" if all_passed else "warning")
 
-    # Step 4: Editor Phase (if findings exist)
-    if not all_passed and combined_findings:
+    # Step 4: Editor Phase (if findings exist). Not after the planned writer: the
+    # Editor rewrites the whole resume in one pass and undid the planner's checked
+    # bullets (dropped real tools, moved keywords). What the audit found there is
+    # left to the Final Quality Gate, whose edits are kept only if they improve.
+    if planned and not all_passed and combined_findings:
+        log(5, "Dani's Editor", f"Skipped: every bullet was already checked against your own work; the quality gate "
+            f"handles the {len(combined_findings)} style note(s).", status="success")
+    elif not all_passed and combined_findings:
         log(5, "Dani's Editor", f"Correcting {len(combined_findings)} auditor findings...", status="working")
         draft = run_editor_phase(draft, combined_findings, client, ats_profile=profile, jd_keywords=missing_keywords)
         re_audit = audit_resume_dict(draft)
