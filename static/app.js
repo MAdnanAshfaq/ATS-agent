@@ -7050,7 +7050,7 @@ async function loadHollaBuddyMemory() {
     parts.push(list);
   } else {
     parts.push(node("div", "hb-memory-empty",
-      "Nothing yet. Tell me in chat what you did (\"I used Airflow at Acme\", \"the migration cut load time from 6 h to 2 h\") and every future resume can use it."));
+      "Nothing yet. Tell me in chat what you did (\"I used Airflow at Acme\", \"I mentored two juniors\"), or start with \"Remember that ...\", and every future resume can use it."));
   }
   parts.push(node("div", "hb-memory-section", "Mistakes your past drafts kept making"));
   if (data.lessons && data.lessons.length) {

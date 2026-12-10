@@ -4197,7 +4197,8 @@ def hollabuddy_chat():
     _mem_dir = get_user_output_dir() if current_user.is_authenticated else None
     # Only from the candidate's own short messages: a long paste (another AI's or a
     # recruiter's critique) can hold first-person sentences that are not theirs.
-    _told = _confirmations_in(message, []) if len(message or "") <= _MAX_FACT_MESSAGE else ""
+    # An explicit "remember that ..." is kept whatever the message length.
+    _told = _confirmations_in(message, []) if len(message or "") <= _MAX_FACT_MESSAGE else _remember_command(message)
     remembered_now = []
     if _told and (_mem_user or _mem_dir):
         remembered_now = _tm.update(_mem_user, _mem_dir, lambda m: _tm.add_facts(m, _told)) or []
@@ -4291,8 +4292,25 @@ def _resolve_chat_action(action, message, drafted_resume, review_result, company
     }}
 
 
-_USED_TOOL = re.compile(r"\b(?:i|we)\s+(?:have\s+)?(?:used|use|worked with|built (?:\w+ ){0,3}(?:with|in|on)|ran|deployed|"
-                        r"administered|migrated (?:\w+ ){0,3}to)\b[^.?!\n]*", re.I)
+# "I", "I've", "I have", "I've also", "we have"... before the verb.
+_SUBJ = r"\b(?:i|we)(?:\s*['’]ve|\s+have|\s+had)?(?:\s+(?:also|already|actually|personally|really|both))?\s+"
+_USED_TOOL = re.compile(
+    _SUBJ + r"(?:used|use|worked (?:with|on|in)|built|ran|run|deployed|administered|migrated|maintained|"
+    r"implemented|developed|automated|set up|configured|wrote|created|shipped|did|done|know|knew|"
+    r"(?:got|have|had|gained) (?:\w+ ){0,3}(?:experience|exposure|background) (?:with|in|on)|"
+    r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\+? (?:years?|yrs?)\b)\b[^.?!\n]*", re.I)
+# Credentials and roles the candidate states ("I'm AWS certified", "I was the on-call lead").
+_TOLD_CREDENTIAL = re.compile(
+    r"\b(?:i\s*['’]m|i am|i was|i hold|i have|i\s*['’]ve)\s+(?:\w+\s+){0,4}?(?:certified|certification|certificate|degree|"
+    r"lead|owner|manager|head|architect|responsible for|in charge of|on[- ]call)\b[^.?!\n]*", re.I)
+# "Remember that ...", "remember: ...", "note that ...", "add this to your memory: ...", "save this: ...":
+# the candidate asking for it to be kept. Not "remember to ..." (an instruction) and not questions.
+_REMEMBER_CMD = re.compile(
+    r"\b(?:remember|memori[sz]e|note|keep in mind|save|store|add)\b(?:\s+(?:this|that|it))?"
+    r"(?:\s+(?:to|in|into)\s+(?:your\s+|the\s+|my\s+)?(?:memory|brain|notes|profile))?"
+    r"(?:\s*(?:that\b|:)|(?<=remember)\s+(?=(?:i|we|my|our)\b))\s*([^?\n]{8,300})", re.I)
+_NEGATED = re.compile(r"^\W*(?:i|we)\s*(?:['’]ve|\s+have|\s+had|\s+am|['’]m|\s+was|\s+do|\s+did)?\s*"
+                      r"(?:not|never|no|n['’]t|don['’]t|didn['’]t|haven['’]t|hadn['’]t|wasn['’]t)\b", re.I)
 # Results and ownership the candidate states about their own work ("it cut the
 # nightly load from 6 hours to 2", "I led the Fabric migration"). Quoted example
 # phrases in a pasted critique have no first-person subject, so they are not taken.
@@ -4300,8 +4318,9 @@ _TOLD_RESULT = re.compile(
     r"\b(?:i|we|my \w+|our \w+|it|that|this|which|the(?: [\w-]+){1,3})\s+(?:\w+\s+){0,8}?(?:cut|reduc\w*|sav\w*|lower\w*|increas\w*|"
     r"improv\w*|grew|rais\w*|doubl\w*|went|dropped|took|served|handled|process\w*|load\w*|cover\w*)\b[^.?!\n]*\d[^.?!\n]*",
     re.I)
-_TOLD_OWNERSHIP = re.compile(r"\b(?:i|we)\s+(?:\w+\s+)?(?:led|owned|own|architected|designed|drove|spearheaded|"
-                             r"directed|managed|headed|standardi[sz]ed|founded)\b[^.?!\n]*", re.I)
+_TOLD_OWNERSHIP = re.compile(_SUBJ + r"(?:\w+\s+)?(?:led|owned|own|architected|designed|drove|spearheaded|"
+                             r"directed|managed|headed|standardi[sz]ed|founded|mentored|mentor|trained|coached|"
+                             r"onboarded|supervised|hired|interviewed|presented|taught)\b[^.?!\n]*", re.I)
 
 
 _MAX_FACT_MESSAGE = 600  # characters; longer messages are treated as pasted text, not saved as facts
@@ -4314,9 +4333,21 @@ def _confirmations_in(message: str, history: list) -> str:
     texts = [message or ""] + [str(t.get("content") or "") for t in (history or [])[-12:] if t.get("role") == "user"]
     out = []
     for t in texts:
-        for pat in (_USED_TOOL, _TOLD_RESULT, _TOLD_OWNERSHIP):
-            out += [m.group(0).strip() for m in pat.finditer(t)]
-    return "\n".join(dict.fromkeys(out))
+        for m in _REMEMBER_CMD.finditer(t):
+            out.append(m.group(1).strip())
+        for pat in (_USED_TOOL, _TOLD_RESULT, _TOLD_OWNERSHIP, _TOLD_CREDENTIAL):
+            out += [m.group(0).strip() for m in pat.finditer(t)
+                    if not _NEGATED.match(m.group(0)) and t[m.end():m.end() + 1] != "?"   # not a question
+                    and len(m.group(0).split()) >= 3]
+    # Drop a match that is only part of a longer one ("I used Airflow" inside "remember: I used Airflow at Acme").
+    out = [s.strip(" .;,-") for s in dict.fromkeys(out) if s.strip(" .;,-")]
+    keep = [s for s in out if not any(s != o and s.lower() in o.lower() for o in out)]
+    return "\n".join(keep)
+
+
+def _remember_command(message: str) -> str:
+    """Facts the candidate explicitly asked to be remembered, whatever the message length."""
+    return "\n".join(dict.fromkeys(m.group(1).strip(" .;,-") for m in _REMEMBER_CMD.finditer(message or "")))
 
 
 def _job_inputs_for_chat(company, role, url, jd_text, pipeline_state, history, base_resume):

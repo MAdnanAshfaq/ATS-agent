@@ -154,6 +154,34 @@ class TestFixes(unittest.TestCase):
         self.assertNotIn("40%", app._confirmations_in(pasted, []))
         self.assertTrue(app._is_review_question(pasted))
 
+    def test_everyday_phrasings_are_remembered(self):
+        import app
+        cases = {
+            "I've used Snowflake for 3 years": "Snowflake",
+            "I have experience with Kafka and dbt": "Kafka",
+            "I know Terraform": "Terraform",
+            "I worked on the Fabric migration at Strive": "Fabric migration",
+            "I mentored three juniors": "mentored",
+            "I'm AWS certified": "AWS certified",
+            "I did CI/CD with GitHub Actions": "GitHub Actions",
+            "Remember that I mentored 2 junior engineers": "mentored 2 junior",
+            "add this to your memory: I was the on-call lead for pipelines": "on-call lead",
+        }
+        for msg, want in cases.items():
+            self.assertIn(want, app._confirmations_in(msg, []), msg)
+
+    def test_negations_questions_and_instructions_are_not_remembered(self):
+        import app
+        for msg in ["I haven't used Kafka", "I never used Terraform", "I don't know Scala",
+                    "remember to quantify bullets", "do you remember what I used?",
+                    "save this, then rewrite the summary", "add Kafka to my skills please"]:
+            self.assertEqual("", app._confirmations_in(msg, []), msg)
+
+    def test_explicit_remember_works_in_a_long_message(self):
+        import app
+        long_msg = "x" * 700 + "\nRemember that I led the Snowflake cutover at Strive.\n" + "y" * 100
+        self.assertEqual("I led the Snowflake cutover at Strive", app._remember_command(long_msg))
+
 
 if __name__ == "__main__":
     unittest.main()
