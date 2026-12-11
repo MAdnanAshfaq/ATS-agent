@@ -7811,8 +7811,8 @@ async function sendHollaBuddyMessage() {
     const isQuota = /quota|rate.?limit|429|exhausted/i.test(err.message);
     if (isQuota) {
       appendHollaBuddyQuotaBanner(
-        "⚠️ Your Gemini API key appears to have hit its quota limit. Please wait a moment or add a second key in **Settings**.",
-        1,
+        `⚠️ The AI provider refused the request with a rate-limit/quota error. Please wait a minute and try again.\n\n*(Detail: ${err.message})*`,
+        0,
         ["Open Settings", "Try again in a moment"]
       );
     } else {
@@ -7835,7 +7835,9 @@ function appendHollaBuddyQuotaBanner(replyMarkdown, keyCount, followups = []) {
 
   const keyLabel = keyCount > 1
     ? `All <strong>${keyCount} API keys</strong> have hit their quota`
-    : `Your <strong>Gemini API key</strong> has used up its credits`;
+    : keyCount === 1
+      ? `Your <strong>API key</strong> has hit its quota`
+      : `The AI provider is rate-limiting requests`;
 
   const formattedBody = formatHollaBuddyMarkdown(replyMarkdown);
 

@@ -430,7 +430,7 @@ def set_thread_gemini_keys(keys: List[str]):
 def clear_thread_gemini_keys():
     """Clear thread-local keys/provider upon request/pipeline completion."""
     for attr in ("gemini_keys", "llm_entries", "llm_provider", "llm_settings", "active_index", "llm_owner",
-                 "timeout_seconds"):
+                 "timeout_seconds", "current_key"):
         if hasattr(_THREAD_LOCAL, attr):
             delattr(_THREAD_LOCAL, attr)
 
@@ -462,7 +462,26 @@ def get_active_entry() -> dict:
             "No AI provider key found. Add a Gemini, OpenAI, DeepSeek, Grok or Claude "
             "key in the Setup tab and toggle the one you want to use."
         )
-    return plan[_plan_index()]
+    entry = plan[_plan_index()]
+    _set_current_key(entry["key"])
+    return entry
+
+
+def _set_current_key(key: str) -> None:
+    if hasattr(_THREAD_LOCAL, "active_index"):
+        _THREAD_LOCAL.current_key = key
+    else:
+        global _CURRENT_KEY
+        _CURRENT_KEY = key
+
+
+def _get_current_key() -> str:
+    if hasattr(_THREAD_LOCAL, "active_index"):
+        return getattr(_THREAD_LOCAL, "current_key", "")
+    return _CURRENT_KEY
+
+
+_CURRENT_KEY = ""
 
 
 def get_active_key() -> str:
@@ -476,15 +495,24 @@ def rotate_key(reason: str = "quota") -> str:
     if not keys:
         raise RuntimeError("No Gemini API keys available to rotate.")
 
+    # The plan re-orders itself when a key fails (cooling keys move to the end),
+    # so "index + 1" would skip the next healthy key — with two keys it retried the
+    # failed key and never reached the backup. Move from the key that was actually
+    # in use to the next one after it, preferring keys that are not cooling.
+    prev = _get_current_key()
+    old_idx = keys.index(prev) if prev in keys else _plan_index()
+    now = time.time()
+    with _KEY_LOCK:
+        cooling = {k for k in keys if now < _KEY_COOLDOWNS.get(k, 0)}
+    order = [(old_idx + i) % len(keys) for i in range(1, len(keys) + 1)]
+    new_idx = next((i for i in order if keys[i] not in cooling and keys[i] != prev), order[0])
+
     if hasattr(_THREAD_LOCAL, "active_index"):
-        old_idx = _THREAD_LOCAL.active_index % len(keys)
-        _THREAD_LOCAL.active_index = (old_idx + 1) % len(keys)
-        new_idx = _THREAD_LOCAL.active_index
+        _THREAD_LOCAL.active_index = new_idx
     else:
         global _ACTIVE_KEY_INDEX
-        old_idx = _ACTIVE_KEY_INDEX % len(keys)
-        _ACTIVE_KEY_INDEX = (old_idx + 1) % len(keys)
-        new_idx = _ACTIVE_KEY_INDEX
+        _ACTIVE_KEY_INDEX = new_idx
+    _set_current_key(keys[new_idx])
 
     new_key = keys[new_idx]
     masked_old = (keys[old_idx][:6] + "..." + keys[old_idx][-4:]) if len(keys[old_idx]) > 10 else f"Key #{old_idx+1}"
