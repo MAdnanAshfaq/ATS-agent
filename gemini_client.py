@@ -129,8 +129,9 @@ def set_thread_llm_from_settings(settings: dict):
     _THREAD_LOCAL.llm_settings = settings or {}
     _THREAD_LOCAL.active_index = 0
     _THREAD_LOCAL.llm_owner = "app"  # a feature that wants its own keys re-tags after this
-    if hasattr(_THREAD_LOCAL, "timeout_seconds"):
-        delattr(_THREAD_LOCAL, "timeout_seconds")
+    for attr in ("timeout_seconds", "deadline"):
+        if hasattr(_THREAD_LOCAL, attr):
+            delattr(_THREAD_LOCAL, attr)
     if entries:
         logger.info(f"[LLM Pool] Pinned {len(entries)} key(s); active provider: {_THREAD_LOCAL.llm_provider}.")
 
@@ -430,7 +431,7 @@ def set_thread_gemini_keys(keys: List[str]):
 def clear_thread_gemini_keys():
     """Clear thread-local keys/provider upon request/pipeline completion."""
     for attr in ("gemini_keys", "llm_entries", "llm_provider", "llm_settings", "active_index", "llm_owner",
-                 "timeout_seconds", "current_key"):
+                 "timeout_seconds", "current_key", "deadline"):
         if hasattr(_THREAD_LOCAL, attr):
             delattr(_THREAD_LOCAL, attr)
 
@@ -522,6 +523,32 @@ def rotate_key(reason: str = "quota") -> str:
     return new_key
 
 
+class DeadlineExceeded(RuntimeError):
+    """The request's time budget for LLM calls ran out."""
+
+
+def set_thread_deadline(seconds: float):
+    """Give every LLM call on this thread a shared time budget (seconds from now).
+
+    Web requests must answer before the server's worker timeout; past the budget
+    no new attempt starts and the caller falls back instead of being killed.
+    """
+    _THREAD_LOCAL.deadline = time.time() + max(0.0, seconds)
+
+
+def thread_time_left():
+    """Seconds left in this thread's budget, or None when there is no budget."""
+    dl = getattr(_THREAD_LOCAL, "deadline", None)
+    return None if dl is None else dl - time.time()
+
+
+def check_thread_deadline(min_seconds: float = 3.0):
+    """Raise DeadlineExceeded when too little budget is left to start a call."""
+    left = thread_time_left()
+    if left is not None and left < min_seconds:
+        raise DeadlineExceeded(f"LLM time budget for this request ran out ({max(0.0, left):.1f}s left)")
+
+
 def get_gemini_client(force_rotate: bool = False, timeout_seconds: float = 30.0):
     """Return a client for the active provider entry.
 
@@ -539,6 +566,10 @@ def get_gemini_client(force_rotate: bool = False, timeout_seconds: float = 30.0)
     key = entry["key"]
     timeout_seconds = getattr(_THREAD_LOCAL, "timeout_seconds", None) or timeout_seconds
     timeout_ms = max(20000, int(timeout_seconds * 1000))
+    left = thread_time_left()
+    if left is not None:
+        # A call never outlives the request's budget.
+        timeout_ms = max(3000, min(timeout_ms, int(left * 1000)))
     try:
         http_opts = types.HttpOptions(
             api_version="v1beta",
@@ -587,6 +618,10 @@ def execute_with_failover(fn: Callable[[genai.Client], Any], max_rotations: int 
 
     last_exception = None
     for attempt in range(max_rotations):
+        left = thread_time_left()
+        if left is not None and left < 3 and last_exception is not None:
+            raise last_exception
+        check_thread_deadline()
         current_k = get_active_key()
         try:
             client = get_gemini_client()

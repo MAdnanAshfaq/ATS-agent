@@ -600,6 +600,8 @@ Return ONLY a valid JSON object matching this schema:
             record_model_success,
             extract_clean_text,
             get_standard_genai_config,
+            thread_time_left,
+            DeadlineExceeded,
         )
 
         def _call_gemini(client):
@@ -608,6 +610,10 @@ Return ONLY a valid JSON object matching this schema:
             last_err = None
             for m in models:
                 for attempt in range(2):
+                    left = thread_time_left()
+                    if left is not None and left < 3:
+                        # Out of request time: stop here so the caller can fall back.
+                        raise last_err or DeadlineExceeded("LLM time budget ran out")
                     try:
                         cfg = get_standard_genai_config(model_name=m, temperature=0.1, is_json=True)
                         cfg.thinking_config = None  # Never combine thinking with structured JSON

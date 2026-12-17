@@ -4431,6 +4431,11 @@ def _measured_report_for_chat(drafted_resume, base_resume, company, role, url, j
                                docx_path=job["docx_path"], jd_text=job["jd_text"], company=job["company"])
 
 
+# Gunicorn kills a worker at --timeout 180 (render.yaml); stay well inside it.
+ANALYZE_SCRAPE_BUDGET_S = 75
+ANALYZE_TOTAL_BUDGET_S = 140
+
+
 @app.route("/api/analyze", methods=["POST"])
 @login_required
 def analyze_job():
@@ -4460,8 +4465,12 @@ def analyze_job():
         # Explicitly isolate and inject user settings for current request
         user_settings = get_user_settings()
         # Pin every configured provider key (active provider first) to this request.
-        from gemini_client import set_thread_llm_from_settings
+        from gemini_client import set_thread_llm_from_settings, set_thread_deadline
         set_thread_llm_from_settings(user_settings)
+        # The worker is killed at 180s (Render then returns an empty 502), so the
+        # whole analysis answers well before that: scraping is capped below and the
+        # LLM matcher falls back to the local matcher when its budget runs out.
+        _analyze_started = time.time()
 
         # Pre-check: ensure user has uploaded a resume before analysis
         user_resume_path = get_user_resume_path()
@@ -4582,7 +4591,14 @@ def analyze_job():
                     jd_res = await scrape_coro
                     return jd_res, None
 
-            scrape_result, simplify_result = loop.run_until_complete(_run_analysis_pipeline())
+            try:
+                scrape_result, simplify_result = loop.run_until_complete(
+                    asyncio.wait_for(_run_analysis_pipeline(), timeout=ANALYZE_SCRAPE_BUDGET_S))
+            except asyncio.TimeoutError:
+                print(f"[Analyze] Scrape exceeded {ANALYZE_SCRAPE_BUDGET_S}s — stopping it so the request still answers")
+                scrape_result = TimeoutError(
+                    f"The job page took longer than {ANALYZE_SCRAPE_BUDGET_S} seconds to load.")
+                simplify_result = None
 
             if isinstance(scrape_result, Exception):
                 err_str = str(scrape_result)
@@ -4631,6 +4647,7 @@ def analyze_job():
         # Fallback to LLM if:
         # - Simplify explicitly failed (no success), OR
         # - Simplify returned fewer than 5 keywords (overlay unavailable or incomplete on this page)
+        set_thread_deadline(ANALYZE_TOTAL_BUDGET_S - (time.time() - _analyze_started))
         if not s_data.get("success") or not simplify_has_keywords:
             print(f"[Analyze] Using Gemini LLM Matcher for rich ATS cross-check...")
             from llm_matcher import analyze_jd_and_resume_with_gemini
