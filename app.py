@@ -4599,6 +4599,10 @@ def analyze_job():
                 scrape_result = TimeoutError(
                     f"The job page took longer than {ANALYZE_SCRAPE_BUDGET_S} seconds to load.")
                 simplify_result = None
+            except Exception as scrape_err:
+                # A failed scrape (blocked page, browser stopped for memory) gets the
+                # friendly "paste the JD text" answer below, not a raw 500.
+                scrape_result, simplify_result = scrape_err, None
 
             if isinstance(scrape_result, Exception):
                 err_str = str(scrape_result)

@@ -563,6 +563,65 @@ def fetch_adp_via_api(url: str) -> Optional[dict]:
     return None
 
 
+def fetch_rmtportal_via_api(url: str) -> Optional[dict]:
+    """
+    RMT Portal job boards (<agency>.rmtportal.com/#/...open-position-details?id=JOB-ID)
+    are a single-page app: the HTML is an empty shell and the job arrives later from
+    a public JSON API. Reading that API directly is instant and needs no browser
+    (the browser path both missed the late-loading text and used more memory than
+    the server has).
+    """
+    try:
+        import requests
+        from bs4 import BeautifulSoup
+
+        m_host = re.match(r'https?://([a-z0-9-]+\.rmtportal\.com)', url, re.I)
+        m_id = re.search(r'[?&]id=([A-Za-z0-9_-]+)', url)
+        if not m_host or not m_id:
+            return None
+        base = f"https://{m_host.group(1)}"
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/plain, */*",
+                   "Referer": base + "/", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"}
+        r = requests.post(f"{base}/public-api/job-details", headers=headers, timeout=10,
+                          json={"jobId": m_id.group(1), "noAuthRequired": True})
+        job = (r.json() or {}).get("result") or {}
+        desc = BeautifulSoup(job.get("description") or "", "html.parser").get_text(separator="\n")
+        jd_text = clean_text(desc)
+        if len(jd_text) < 100:
+            return None
+        skills = [str(sk.get("name", "")).strip() for sk in (job.get("skillDetails") or []) if isinstance(sk, dict)]
+        extra = []
+        if job.get("workLocation"):
+            extra.append(f"Work location: {job['workLocation']}")
+        if job.get("expFrom") is not None and job.get("expTo") is not None:
+            extra.append(f"Experience: {job['expFrom']}-{job['expTo']} years")
+        if any(skills):
+            extra.append("Skills: " + ", ".join(x for x in skills if x))
+        if extra:
+            jd_text = jd_text + "\n\n" + "\n".join(extra)
+
+        company = ""
+        try:
+            c = requests.post(f"{base}/global/get-consultancy-by-domain", headers=headers, json={}, timeout=8)
+            company = ((c.json() or {}).get("result") or {}).get("name") or ""
+        except Exception:
+            pass
+        company = company.strip() or extract_company_from_url(url)
+        role = clean_role_title((job.get("designation") or "").strip())
+        print(f"[Scraper] ⚡ RMT Portal API extracted JD for {role} at {company} ({len(jd_text)} chars)")
+        return {
+            "url": url,
+            "company": company,
+            "role": role,
+            "jd_text": jd_text,
+            "folder_name": f"{slugify(company)}_{slugify(role)}"[:80],
+        }
+    except Exception as e:
+        print(f"[Scraper] RMT Portal API fetch note: {e}")
+    return None
+
+
 def fetch_jd_via_http(url: str) -> Optional[dict]:
     """
     Fast, lightweight HTTP fetch (150ms-2s) that attempts:
@@ -934,6 +993,35 @@ def slugify(text: str) -> str:
     return text.strip('_')
 
 
+# Render's free plan has 512 MB for the app and its browser together; going over it
+# restarts the server and the user sees an empty "HTTP 502". These flags keep
+# Chromium to one renderer process with a capped JS heap.
+LOW_MEMORY_CHROMIUM_ARGS = [
+    '--no-sandbox',
+    '--disable-blink-features=AutomationControlled',
+    '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--disable-extensions',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--mute-audio',
+    '--renderer-process-limit=1',
+    '--disable-features=site-per-process,IsolateOrigins,Translate,MediaRouter,OptimizationHints',
+    '--js-flags=--max-old-space-size=192',
+]
+_HEAVY_RESOURCE_TYPES = {"image", "media", "font"}
+
+
+async def _block_heavy_resources(route):
+    try:
+        if route.request.resource_type in _HEAVY_RESOURCE_TYPES:
+            await route.abort()
+        else:
+            await route.continue_()
+    except Exception:
+        pass
+
+
 async def scrape_jd(url: str, force_refresh: bool = False) -> dict:
     """
     Main scraping function with intelligent caching.
@@ -970,6 +1058,13 @@ async def scrape_jd(url: str, force_refresh: bool = False) -> dict:
             save_cached_jd(scrape_url, adp_data)
             return adp_data
 
+    # Fast path for RMT Portal agency job boards via their public JSON API
+    if "rmtportal.com" in scrape_url:
+        rmt_data = fetch_rmtportal_via_api(scrape_url)
+        if rmt_data:
+            save_cached_jd(scrape_url, rmt_data)
+            return rmt_data
+
     # Fast path for Schema.org/JobPosting JSON-LD or direct server-rendered HTML (150ms - 2s)
     fast_data = fetch_jd_via_http(scrape_url)
     if fast_data and len(fast_data.get("jd_text", "")) >= 500:
@@ -985,14 +1080,11 @@ async def scrape_jd(url: str, force_refresh: bool = False) -> dict:
     else:
         print("[Scraper] Unknown platform — using generic extraction")
     
-    async with async_playwright() as p:
+    from browser_guard import BrowserMemoryGuard
+    async with BrowserMemoryGuard() as mem_guard, async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True,
-            args=[
-                '--no-sandbox',
-                '--disable-blink-features=AutomationControlled',
-                '--disable-dev-shm-usage',
-            ]
+            args=LOW_MEMORY_CHROMIUM_ARGS,
         )
         # Use a realistic browser context to avoid bot-detection fingerprinting
         context = await browser.new_context(
@@ -1012,6 +1104,8 @@ async def scrape_jd(url: str, force_refresh: bool = False) -> dict:
                 "Upgrade-Insecure-Requests": "1",
             },
         )
+        # Images, video and fonts carry no job text but most of the page's memory.
+        await context.route("**/*", _block_heavy_resources)
         page = await context.new_page()
         await page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});")
 
@@ -1029,7 +1123,15 @@ async def scrape_jd(url: str, force_refresh: bool = False) -> dict:
             )
         except Exception:
             await asyncio.sleep(0.8)
-        
+
+        # Single-page apps fetch the job after the shell loads: when the page still
+        # shows almost no text, give its data requests a few seconds to finish.
+        try:
+            if len((await page.inner_text("body")) or "") < 400:
+                await page.wait_for_load_state("networkidle", timeout=6000)
+        except Exception:
+            pass
+
         # Get full page HTML from main frame and any embedded iframes (e.g. Greenhouse embeds)
         html_chunks = []
         try:
@@ -1064,8 +1166,14 @@ async def scrape_jd(url: str, force_refresh: bool = False) -> dict:
         html = "\n\n".join(html_chunks) if html_chunks else main_html
 
         print(f"[Scraper DEBUG] Raw HTML fetched len: {len(html)}")
-        await context.close()
-        await browser.close()
+        try:
+            await context.close()
+            await browser.close()
+        except Exception as close_err:
+            print(f"[Scraper] Browser close note: {str(close_err)[:120]}")
+        if mem_guard.tripped:
+            print("[Scraper] Browser stopped for memory — continuing with HTTP and reader fallbacks")
+            is_blocked = False  # never open a second browser after a memory stop
 
         # If headless mode hit a verification challenge, open interactive browser window immediately
         if is_blocked:
