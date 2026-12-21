@@ -1,0 +1,89 @@
+{
+ "about": "Passages people wrote on Stack Exchange before 2018, shortened. Shown to the model as examples of natural human rhythm (humanizer.py). Each is used under the Creative Commons BY-SA license named on it; the author and source are credited beside it.",
+ "samples": [
+  {
+   "text": "You and your client agreed on a per-site rate. If it had turned out to be way harder, would you have been allowed to charge $1000? I expect not. I faced this in real life when my staff would insist if we estimated 10, gave the client a fixed bid of 10, and they got it done in 8, we should only bill 8, otherwise we were \"stealing\" from the client. Yet when we estimated 10 and took 15, we should still only bill 10, otherwise we were stealing. You can see how this does not ever lead to a profit for the company.",
+   "author": "Kate Gregory",
+   "url": "https://workplace.stackexchange.com/a/97407",
+   "license": "CC BY-SA 4.0"
+  },
+  {
+   "text": "This is simple, get payment on what was contracted before doing any more. If they want EFGHIJKL then give them a quote on it. This is the professional way to do things. If you do EFG before getting paid out of some misplaced sense of 'whatever', expect to be told to do HIJKLMNOPQRSTUVWXYZ. Do what's in the contract, get paid, then negotiate anything extra. I have been in this situation many times. I don't get into a prolonged dialogue about it, I just demand payment politely and professionally, keeping it short and clear. After that I ignore anything that doesn't include a confirmation of payment.",
+   "author": "Kilisi",
+   "url": "https://workplace.stackexchange.com/a/79259",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "The CEO can pretty much do whatever they want, the smaller the company the more arbitrary they can be. My strategy to mitigate against this sort of issue was pretty simple. If I was given a change of task directly from the CEO, I would email my supervisor outlining it, and stating where it came from so that they're in the loop. Then logging it in whatever tracking system we had, or if there was none, just keeping a paper trail. Then the onus is on the supervisor to talk to the CEO or not in regards to my duties.",
+   "author": "Kilisi",
+   "url": "https://workplace.stackexchange.com/a/64709",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "It is absolutely necessary to get any work done. I write code analyzers for a living; if I had to worry about register allocation or processor scheduling or any of those millions of other details then I would not be spending my time fixing bugs, reviewing performance reports, adding features, and so on. All of programming is about abstracting away the layer below you in order to make a more valuable layer on top of it. If you do a \"layer cake diagram\" showing all the subsystems and how they are built on each other you'll find that there are literally dozens of layers between the hardware and the user experience.",
+   "author": "Eric Lippert",
+   "url": "https://softwareengineering.stackexchange.com/a/224152",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "This is a misconception. I work for a University that has a /16 IPv4 allocation, and the vast, vast majority of our IP address consumption is on that public allocation. Certainly all of our end-user workstations and printers. Our RFC1918 consumption is limited to network devices and certain specific servers where such addresses are required. I would not be surprised if you just shivered just now, because I certainly did when I showed up on my first day and saw the post-it on my monitor with my IP address. And yet, we survive. Why? Because we have an exterior firewall configured for default-deny with limited ICMP throughput.",
+   "author": "sysadmin1138",
+   "url": "https://serverfault.com/a/184535",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "(For those that are interested, I have finally written up my 2009 report on the wireless at PyCon). I have done the wireless for the PyCon conference most of the years since we moved from George Washington University into hotels, so I have some ideas about this, which have been proven in battle -- though only with around a thousand users. One thing I hear a lot of people talking about in this discussion is \"open air coverage in a ballroom\". One theory I operate under is that the ballroom is NOT an open air environment. Human bodies soak up 802.11b/g and 802.11a quite nicely.",
+   "author": "Sean Reifschneider",
+   "url": "https://serverfault.com/a/74671",
+   "license": "CC BY-SA 2.5"
+  },
+  {
+   "text": "As the author of this particular free textbook, I can say that the previous answers have covered things pretty well. \"Introduction to programming using Java\" started in 1996 as a set of class notes written in HTML with embedded Java applets -- which all seemed pretty exciting in the heady early days of the Internet. I had published an earlier textbook in the usual way, and made not much money from it, which is true of the large majority of published textbooks.",
+   "author": "David J. Eck",
+   "url": "https://academia.stackexchange.com/a/92903",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "In your career you quite probably have already let others slide. I wrote in this answer that, on the basis of my (now sufficiently long) experience, if a student wants to cheat, they will. Therefore, one has to accept that, from time to time, a student cheats, and one doesn't notice or is not able to prove beyond reasonable doubt that the student cheated (and you don't want to accuse someone of cheating if you're not able to prove it, right?). So, move on. NB: As some have remarked in various comments, the fact that almost all students were unable to answer that question can be a major issue.",
+   "author": "Massimo Ortolano",
+   "url": "https://academia.stackexchange.com/a/97593",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "It sounds like you've agreed to write a letter so I think you are committed unless the student releases you from your commitment. (Personally, I'd have said no in the first place and explained if asked that, based on their behavior, I could not honestly give a favorable recommendation. But that ship has sailed.) But what you haven't agreed to yet, I hope, is a favorable letter. What I would do in your situation is contact the student to explain that on reflection, you've become concerned that the only honest letter you can write will not be helpful.",
+   "author": "Nicole Hamilton",
+   "url": "https://academia.stackexchange.com/a/100597",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "I tried to use the iPad for taking meeting minutes. Even more than a PC, the iPad becomes a barrier to quick notes. The keyboard is useful for short stuff, but longer notes just become burdomsome. In addition, just like with a computer, you are limited to linear text entry. This means no quick memory icons, pictures, drawing lines of relationship, etc. Honestly, until we have very reliable pen entry tablet devices, the MK I pad of paper is still the absolute best notetaking device there is. I tackled this very topic in a blog a couple months back. While using a computer to take notes may be efficient, it is not effective.",
+   "author": "Joel Bancroft-Connors",
+   "url": "https://pm.stackexchange.com/a/1006",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "Documentation required is pretty scant on the 4500 hours. They will ask you to break the hours down into five process areas (initiating, planning, executing, monitoring and controlling, and closing) and then into various process activities. I wouldn't worry too much about it. I'm a software developer by experience, so I had to scrounge various projects to get my 4500 hours. I was also audited, so I know that they accepted my experience. Once you enter your hours, if you get audited, you will get a letter to sign for each project, from the manager of that project (or co-worker, or subordinate).",
+   "author": "ashes999",
+   "url": "https://pm.stackexchange.com/a/922",
+   "license": "CC BY-SA 2.5"
+  },
+  {
+   "text": "We have an index card on our board, that permanently sits in the Backlog, labelled \"Technical Debt\". Any team member can grab a post-it note and write down T.D. they think we are collecting. For example, if they know that a coding decision could have complications later down the line, we stick it on the Technical Debt card. At the beginning of every sprint we review all of the post-it notes accumulated. If we feel that there is some debt we can clear in the new sprint, and it is not in itself a proper story, we add those as Chores.",
+   "author": "Ben K",
+   "url": "https://pm.stackexchange.com/a/4638",
+   "license": "CC BY-SA 3.0"
+  },
+  {
+   "text": "On my projects all risk boil down to What will it cost if the risk event happens? For that reason, I try to express all risk in terms of cost. Everything ultimately costs money. Time costs money, so schedule slips can be converted into cash equivalents. Once everything is in the same units, you can rank your risk exposure objectively. I like to compare them all in terms of constant expected loss. The expected loss is the total likelihood of the event occurring (Event Probability times Impact Probability) times the total loss.",
+   "author": "DaveParillo",
+   "url": "https://pm.stackexchange.com/a/53",
+   "license": "CC BY-SA 2.5"
+  },
+  {
+   "text": "Yes, you should allow Zooming. I have changed my mind on this from having worked on RWD projects in the past. Originally my opinion was 'people only used to zoom on mobiles because the site wasn't designed to work on a mobile, but that's not the case with a well designed RWD site' however I changed my opinion, partly from some user testing that was happening but also from the general principal of putting the user first. You don't know why the user wants to zoom. It could be any number of reasons, as you have suggested:",
+   "author": "JonW",
+   "url": "https://ux.stackexchange.com/a/37513",
+   "license": "CC BY-SA 3.0"
+  }
+ ]
+}

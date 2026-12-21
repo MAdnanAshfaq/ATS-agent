@@ -4912,29 +4912,10 @@ function aiLabReset() {
 
 function applySignalFilter() {
   if (!_currentAiLabData) return;
-  const mode = document.getElementById("ai-lab-signal-mode")?.value || "combined";
-
-  let aiProb = _currentAiLabData.ai_probability;
-  let humanProb = _currentAiLabData.human_probability;
-  let signalTitle = "Combined Multi-Signal (Hybrid)";
-
-  if (mode === "classifier") {
-    aiProb = typeof _currentAiLabData.classifier_prob === "number" ? _currentAiLabData.classifier_prob : _currentAiLabData.ai_probability;
-    humanProb = Math.round((100 - aiProb) * 10) / 10;
-    signalTitle = "Classifier Head Only (RoBERTa / TMR)";
-  } else if (mode === "perplexity") {
-    const ppl = _currentAiLabData.perplexity || 25;
-    // Lower perplexity = higher AI probability
-    aiProb = Math.max(5, Math.min(98, Math.round(100 - (ppl - 12) * 2.2)));
-    humanProb = Math.round((100 - aiProb) * 10) / 10;
-    signalTitle = `Perplexity Signal (Score: ${ppl})`;
-  } else if (mode === "burstiness") {
-    const burst = _currentAiLabData.burstiness || 10;
-    // Lower burstiness = higher AI probability
-    aiProb = Math.max(5, Math.min(98, Math.round(100 - (burst - 4) * 5)));
-    humanProb = Math.round((100 - aiProb) * 10) / 10;
-    signalTitle = `Burstiness / Sentence Rhythm (Score: ${burst})`;
-  }
+  const strict = document.getElementById("ai-lab-signal-mode")?.value === "strict";
+  let aiProb = strict ? _currentAiLabData.strict_prob : _currentAiLabData.ai_probability;
+  let humanProb = 100 - aiProb;
+  const signalTitle = _currentAiLabData.note || (strict ? "Strict detector" : "Standard detector");
 
   aiProb = Math.round(aiProb * 10) / 10;
   humanProb = Math.round(humanProb * 10) / 10;
@@ -4970,8 +4951,6 @@ function applySignalFilter() {
 
 async function runHfDetect() {
   const text = (document.getElementById("ai-lab-input")?.value || "").trim();
-  const hfKey = (document.getElementById("ai-lab-hf-key")?.value || "").trim();
-  const colabUrl = (document.getElementById("ai-lab-colab-url")?.value || "").trim();
 
   if (!text) { showToast("Please paste some text first.", "error"); return; }
   if (text.length < 50) { showToast("Text must be at least 50 characters.", "error"); return; }
@@ -4982,8 +4961,6 @@ async function runHfDetect() {
 
   try {
     const payload = { text };
-    if (hfKey) payload.hf_key = hfKey;
-    if (colabUrl) payload.colab_url = colabUrl;
 
     const res = await fetch("/api/hf-detect", {
       method: "POST",
@@ -5007,13 +4984,13 @@ async function runHfDetect() {
     const burstVal = document.getElementById("signal-val-burst");
 
     if (classVal) classVal.textContent = typeof data.classifier_prob === "number" ? `${data.classifier_prob}% AI` : `${data.ai_probability}% AI`;
-    if (pplVal) pplVal.textContent = data.perplexity != null ? `${data.perplexity}` : "N/A";
-    if (burstVal) burstVal.textContent = data.burstiness != null ? `${data.burstiness}` : "N/A";
+    if (pplVal) pplVal.textContent = typeof data.strict_prob === "number" ? `${data.strict_prob}% AI` : "N/A";
+    if (burstVal) burstVal.textContent = data.words != null ? `${data.words}` : "N/A";
 
     // Apply the active signal view
     applySignalFilter();
 
-    document.getElementById("ai-lab-raw").textContent = JSON.stringify(data.raw, null, 2);
+    document.getElementById("ai-lab-raw").textContent = JSON.stringify(data, null, 2);
     _aiLabShowState("ai-lab-results");
 
   } catch (err) {
@@ -5023,6 +5000,11 @@ async function runHfDetect() {
     if (btn) btn.disabled = false;
   }
 }
+
+document.addEventListener("DOMContentLoaded", () => {
+  const voice = document.getElementById("humanize-voice");
+  try { if (voice) voice.value = localStorage.getItem("humanizeVoice") || ""; } catch (e) { /* private mode */ }
+});
 
 // Transfer text from Detector -> Humanizer
 function sendToHumanizer() {
@@ -5047,6 +5029,9 @@ async function runHumanizer() {
     return;
   }
 
+  const voice = (document.getElementById("humanize-voice")?.value || "").trim();
+  try { localStorage.setItem("humanizeVoice", voice); } catch (e) { /* private mode: just not remembered */ }
+
   const btn = document.getElementById("humanize-run-btn");
   const idle = document.getElementById("humanize-idle");
   const loading = document.getElementById("humanize-loading");
@@ -5061,9 +5046,9 @@ async function runHumanizer() {
     const res = await fetch("/api/humanize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, style }),
+      body: JSON.stringify({ text, style, voice }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({ error: `The server did not answer (${res.status}). Please try again.` }));
 
     loading?.classList.add("hidden");
 
@@ -5077,10 +5062,26 @@ async function runHumanizer() {
     if (outArea) outArea.value = data.humanized_text;
 
     const badge = document.getElementById("humanize-engine-badge");
-    if (badge) badge.textContent = `Engine: ${data.engine || "Gemini Anti-Detection"}`;
+    if (badge) badge.textContent = `${data.sentences_changed} of ${data.sentences} sentence(s) rewritten; numbers and names checked`;
+    const scoreEl = document.getElementById("humanize-score");
+    if (scoreEl) {
+      scoreEl.textContent = typeof data.ai_after === "number"
+        ? `Reads as AI: ${data.ai_before}% before, ${data.ai_after}% now (strict detector: ${data.strict_before}% before, ${data.strict_after}% now)`
+        : "";
+    }
+    const notesEl = document.getElementById("humanize-notes");
+    if (notesEl) {
+      notesEl.replaceChildren(...(data.notes || []).map(n => {
+        const li = document.createElement("li");
+        li.textContent = n;
+        return li;
+      }));
+    }
 
     resultBox?.classList.remove("hidden");
-    showToast("✨ Text humanized with high structural burstiness!", "success");
+    if (!data.changed) showToast("No rewrite kept every fact, so the text is unchanged.", "warning");
+    else if (data.ai_after >= 50) showToast("Rewritten, but it still reads as AI. See the notes.", "warning");
+    else showToast("Rewritten and checked.", "success");
 
   } catch (err) {
     loading?.classList.add("hidden");

@@ -114,3 +114,6 @@ data/jd_keyword_cache.json
 
 # Runtime ATS learning state (seeded from data/ats_learned_domains.json)
 data/ats_learned_state.json
+
+# Downloaded AI-text detector models
+models_cache/

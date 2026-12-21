@@ -680,331 +680,99 @@ def change_password():
 
 
 @app.route("/api/hf-detect", methods=["POST"])
+@login_required
 def hf_detect():
-    """
-    AI Lab detector — two modes (auto-selected):
-
-    MODE A — Colab (Oxidane/tmr-ai-text-detector, RAID-trained RoBERTa):
-      Set COLAB_DETECTOR_URL=https://xxxx.gradio.live in .env
-      The Colab notebook calls /run/predict on the Gradio interface.
-
-    MODE B — HuggingFace API (PirateXX/AI-Content-Detector, fallback):
-      Requires HF_API_KEY in .env.
-      Uses router.huggingface.co (works where api-inference subdomain is blocked).
-
-    Completely isolated from the ATS resume pipeline.
-    """
-    import httpx
-
-    body      = request.get_json(silent=True) or {}
-    text      = (body.get("text") or "").strip()
-    hf_key_ui = (body.get("hf_key") or "").strip()
-
+    """AI Lab detector: two open models that run on this server (ai_text_detector).
+    The hosted model and the Colab notebook used before are both gone."""
+    import ai_text_detector
+    text = str((request.get_json(silent=True) or {}).get("text") or "").strip()
     if not text:
         return jsonify({"error": "No text provided"}), 400
     if len(text) < 50:
         return jsonify({"error": "Text too short — please enter at least 50 characters"}), 400
+    if len(text) > 20000:
+        return jsonify({"error": "Text too long — please check up to 20,000 characters at a time"}), 400
+    try:
+        return jsonify(ai_text_detector.detect(text))
+    except ai_text_detector.DetectorUnavailable as exc:
+        return jsonify({"error": f"The detector could not run: {exc}."}), 503
 
-    from user_secrets import user_setting
-    env = get_env_vars()
-    colab_url = (user_setting("COLAB_DETECTOR_URL") or env.get("COLAB_DETECTOR_URL") or "").strip().rstrip("/")
 
-    # ── MODE A: Colab endpoint (TMR / Gradio AI Text Detector) ──────────────
-    if colab_url:
-        payload = None
-        last_error = None
+# ─────────────────────────────────────────────────────────────────────────────
+#  AI LAB — Humanizer (humanizer.py: many versions, facts checked, best one measured)
+# ─────────────────────────────────────────────────────────────────────────────
 
-        # 1. Try Gradio 5 protocol (/gradio_api/call/predict)
-        try:
-            call_url = f"{colab_url}/gradio_api/call/predict"
-            init_resp = httpx.post(call_url, json={"data": [text]}, timeout=15.0)
-            if init_resp.status_code == 200 and "event_id" in init_resp.json():
-                event_id = init_resp.json()["event_id"]
-                stream_url = f"{call_url}/{event_id}"
-                with httpx.stream("GET", stream_url, timeout=45.0) as stream:
-                    for line in stream.iter_lines():
-                        if line.startswith("data:"):
-                            data_str = line[5:].strip()
-                            raw_parsed = json.loads(data_str)
-                            if isinstance(raw_parsed, list) and len(raw_parsed) > 0:
-                                payload = raw_parsed[0]
-                            else:
-                                payload = raw_parsed
-                            break
-        except Exception as g5_err:
-            last_error = g5_err
+# The fast models: the larger ones allow few free calls a day and the resume
+# pipeline needs those.
+_HUMANIZER_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"]
 
-        # 2. Fallback to standard Gradio 4 / REST endpoints if Gradio 5 wasn't used
-        if payload is None:
-            candidate_endpoints = [
-                f"{colab_url}/detect",
-                f"{colab_url}/api/predict",
-                f"{colab_url}/run/predict",
-                f"{colab_url}/predict",
-            ]
-            for endpoint in candidate_endpoints:
-                try:
-                    if endpoint.endswith("/detect"):
-                        body_data = {"text": text}
-                    else:
-                        body_data = {"data": [text]}
 
-                    test_resp = httpx.post(endpoint, json=body_data, timeout=30.0)
-                    if test_resp.status_code == 200:
-                        res_json = test_resp.json()
-                        if isinstance(res_json, dict) and "data" in res_json and isinstance(res_json["data"], list) and len(res_json["data"]) > 0:
-                            payload = res_json["data"][0]
-                        else:
-                            payload = res_json
-                        break
-                except Exception as exc:
-                    last_error = exc
-                    continue
-
-        if payload is None:
-            return jsonify({
-                "error": f"Cannot reach Colab detector at {colab_url}. Make sure the Colab cell is running and the public URL is active. ({last_error})"
-            }), 500
-
-        if isinstance(payload, str):
+def _humanizer_llm(prompt: str, temperature: float):
+    """One JSON call on this thread's keys. Raises with a message for the user."""
+    from gemini_client import (
+        get_active_entry, get_all_gemini_keys, get_candidate_models, get_gemini_client, get_standard_genai_config,
+        extract_clean_text, is_quota_error, record_model_failure, record_model_success, rotate_key, thread_time_left)
+    from danis_engine import _clean_json
+    quota = False
+    for _ in range(max(1, len(get_all_gemini_keys()))):
+        gemini = get_active_entry().get("provider") == "gemini"
+        for model in get_candidate_models(_HUMANIZER_MODELS if gemini else None):
+            left = thread_time_left()
+            if left is not None and left < 5:
+                raise RuntimeError("the AI model took too long")
             try:
-                payload = json.loads(payload)
-            except Exception:
-                pass
+                response = get_gemini_client().models.generate_content(
+                    model=model, contents=prompt,
+                    config=get_standard_genai_config(model_name=model, max_output_tokens=8192, temperature=temperature,
+                                                     top_p=0.95, is_json=True))
+                out = json.loads(_clean_json(extract_clean_text(response)))
+                record_model_success(model)
+                return out
+            except Exception as exc:
+                record_model_failure(model, exc)
+                quota = quota or is_quota_error(exc)
+                print(f"[Humanizer] {model} note: {str(exc)[:160]}")
+        rotate_key(reason="Humanizer")
+    raise RuntimeError("your AI key has used up its free calls for now. The per-minute limit clears in a minute, the daily "
+                       "one the next day; another key in Settings works at once" if quota else "the AI model did not answer")
 
-        ai_prob    = float(payload.get("ai_probability", payload.get("ai_prob", payload.get("ai", 50.0))))
-        human_prob = float(payload.get("human_probability", payload.get("human_prob", payload.get("human", round(100.0 - ai_prob, 1)))))
-        verdict    = payload.get("verdict", "AI" if ai_prob >= 50 else "Human")
-        label      = payload.get("label",   "AI-Generated" if verdict == "AI" else "Likely Human")
-        model_name = payload.get("model",   "TMR Multi-Signal Detector (Colab)")
-
-        # Detailed signals if provided by hybrid server
-        perplexity = payload.get("perplexity")
-        burstiness = payload.get("burstiness")
-        classifier_prob = payload.get("classifier_prob", ai_prob)
-
-        return jsonify({
-            "ai_probability":    round(ai_prob, 1),
-            "human_probability": round(human_prob, 1),
-            "verdict":  verdict,
-            "label":    label,
-            "model":    model_name,
-            "perplexity": perplexity,
-            "burstiness": burstiness,
-            "classifier_prob": classifier_prob,
-            "raw":      payload,
-        })
-
-    # ── MODE B: HuggingFace router (PirateXX/AI-Content-Detector, fallback) ──
-    hf_key = (hf_key_ui or user_setting("HF_API_KEY") or env.get("HF_API_KEY") or "").strip()
-    if not hf_key:
-        return jsonify({
-            "error": "No detector configured. Either set COLAB_DETECTOR_URL (recommended) or HF_API_KEY in your .env."
-        }), 401
-
-    api_url = "https://router.huggingface.co/hf-inference/models/PirateXX/AI-Content-Detector"
-    try:
-        resp = httpx.post(
-            api_url,
-            json={"inputs": text},
-            headers={"Authorization": f"Bearer {hf_key}"},
-            timeout=30.0,
-        )
-    except httpx.ConnectError as exc:
-        return jsonify({"error": f"Cannot reach HuggingFace router. ({exc})"}), 500
-    except Exception as exc:
-        return jsonify({"error": str(exc)}), 500
-
-    if resp.status_code == 503:
-        return jsonify({
-            "error": "Model loading on HuggingFace (cold start) — wait ~20s and retry.",
-            "detail": resp.text,
-        }), 503
-    if resp.status_code != 200:
-        return jsonify({"error": f"HuggingFace API error {resp.status_code}", "detail": resp.text}), resp.status_code
-
-    try:
-        raw = resp.json()
-    except Exception:
-        return jsonify({"error": "Invalid JSON from HuggingFace", "raw_text": resp.text}), 502
-
-    # PirateXX returns [[{"label": "LABEL_0", "score": 0.12}, {"label": "LABEL_1", "score": 0.88}]]
-    # LABEL_1 = AI-Generated (Fake), LABEL_0 = Human-Written (Real)
-    ai_score = 50.0
-    try:
-        items = raw[0] if (isinstance(raw, list) and raw and isinstance(raw[0], list)) else (raw if isinstance(raw, list) else [])
-        for item in items:
-            lbl = (item.get("label") or "").upper()
-            sc  = float(item.get("score", 0.5)) * 100
-            if lbl in ("LABEL_1", "FAKE", "AI", "GENERATED"):
-                ai_score = sc
-            elif lbl in ("LABEL_0", "REAL", "HUMAN", "ORIGINAL"):
-                ai_score = 100.0 - sc
-    except Exception:
-        ai_score = 50.0
-
-    human_score = round(100.0 - ai_score, 1)
-    ai_score    = round(ai_score, 1)
-    verdict     = "AI" if ai_score >= 50.0 else "Human"
-    label       = "AI-Generated" if verdict == "AI" else "Likely Human"
-
-    return jsonify({
-        "ai_probability":    ai_score,
-        "human_probability": human_score,
-        "verdict":  verdict,
-        "label":    label,
-        "model":    "PirateXX/AI-Content-Detector (HuggingFace)",
-        "classifier_prob": ai_score,
-        "raw":      raw,
-    })
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-#  AI LAB — Humanizer Engine (Llama-3 / Gemini Anti-Detection Humanizer)
-# ─────────────────────────────────────────────────────────────────────────────
 
 @app.route("/api/humanize", methods=["POST"])
+@login_required
 def humanize_text():
-    """
-    AI Lab Humanizer — rewrites AI-generated text to bypass AI detectors:
-    - High sentence-length variance (high burstiness)
-    - Replaces formulaic AI vocabulary and robotic transitions
-    - Natural idiomatic rhythm while strictly preserving all facts, numbers, and meaning
-    """
-    import httpx
-
-    body  = request.get_json(silent=True) or {}
-    text  = (body.get("text") or "").strip()
-    style = (body.get("style") or "professional").lower()
-
+    """AI Lab Humanizer: rewrite a text so it reads like a person wrote it, keep every
+    fact, and report the detector's score before and after."""
+    import ai_text_detector
+    import humanizer
+    from gemini_client import (get_all_gemini_keys, set_thread_deadline, set_thread_llm_from_settings,
+                               clear_thread_gemini_keys)
+    body = request.get_json(silent=True) or {}
+    text = str(body.get("text") or "").strip()
+    style = str(body.get("style") or "professional").lower()
+    voice = str(body.get("voice") or "").strip()[:6000]
     if not text:
         return jsonify({"error": "No text provided to humanize."}), 400
     if len(text) < 30:
         return jsonify({"error": "Text is too short to humanize (minimum 30 characters)."}), 400
-
-    env = get_env_vars()
-    colab_humanizer_url = (env.get("COLAB_HUMANIZER_URL") or os.environ.get("COLAB_HUMANIZER_URL", "")).strip().rstrip("/")
-
-    # Mode 1: If Colab Llama 3 8B Humanizer server is configured
-    if colab_humanizer_url:
-        try:
-            resp = httpx.post(
-                f"{colab_humanizer_url}/humanize",
-                json={"text": text, "style": style},
-                timeout=60.0,
-            )
-            if resp.status_code == 200:
-                res_data = resp.json()
-                return jsonify({
-                    "success": True,
-                    "humanized_text": res_data.get("humanized_text", res_data.get("text", "")),
-                    "original_text": text,
-                    "engine": "Llama-3-8B Humanizer (Colab)",
-                    "style": style,
-                })
-        except Exception as colab_err:
-            print(f"[Humanizer] Colab endpoint note: {colab_err} — falling back to Gemini Engine")
-
-    # Mode 2: Built-in Gemini Anti-Detection Humanizer Engine
-    from gemini_client import (
-        execute_with_failover, get_all_gemini_keys, set_thread_llm_from_settings, clear_thread_gemini_keys,
-        get_candidate_models, get_standard_genai_config, extract_clean_text,
-        record_model_failure, record_model_success
-    )
-    user_settings = get_user_settings() if (current_user and current_user.is_authenticated and hasattr(current_user, 'data_dir')) else None
-    if user_settings:
-        set_thread_llm_from_settings(user_settings)
-
-    keys = get_all_gemini_keys()
-    if not keys:
-        return jsonify({
-            "error": "No AI provider key is configured. Add a key in Settings to use the built-in Humanizer."
-        }), 400
-
+    if len(text) > humanizer.MAX_CHARS:
+        return jsonify({"error": f"Text is too long: up to {humanizer.MAX_CHARS:,} characters at a time."}), 400
     try:
-        from google import genai
-        from google.genai import types
-
-        style_guidelines = {
-            "professional": "Professional workplace & resume tone. Natural, crisp, direct, active voice.",
-            "conversational": "Casual, authentic, conversational human tone with natural everyday flow.",
-            "academic": "Scholarly, precise, thoughtful analytical tone with rigorous human cadence.",
-        }.get(style, "Natural human tone.")
-
-        humanize_prompt = f"""You are a master human writer and anti-AI detection linguist.
-Your task is to completely rewrite and humanize the following text so it reads 100% like a genuine human and bypasses all AI detectors (GPTZero, Turnitin, Copyleaks, RoBERTa).
-
-TARGET STYLE: {style_guidelines}
-
-CRITICAL RULES FOR HUMANIZING:
-1. MAXIMIZE BURSTINESS: Dramatically vary your sentence lengths. Alternate between short punchy sentences (3-6 words) and longer descriptive compound sentences (18-25 words).
-2. ELIMINATE AI VOCABULARY & CRUTCH PHRASES: Strictly NEVER use words like "testament to", "delve", "pivotal", "transformative", "tapestry", "seamlessly", "furthermore", "moreover", "in conclusion", "harness", "beacon", "foster", "synergy", "underscores", "spearheaded", "dynamic landscape".
-3. NATURAL IDIOMATIC CADENCE: Use natural human phrasing, occasional contractions (when natural), authentic flow, and active verbs.
-4. PRESERVE 100% OF FACTS, DATA & MEANING: Keep every specific skill, metric, percentage, date, tool name, and factual claim intact. Do NOT invent new facts.
-5. NO EXPLANATIONS: Output ONLY the humanized rewritten text. Do NOT add preamble, quotes, markdown wrappers, or explanations.
-
-ORIGINAL TEXT:
-{text}"""
-
-        def _call_humanizer(client):
-            models = get_candidate_models()
-            last_err = None
-            for m in models:
-                for m_retry in range(2):
-                    try:
-                        cfg = get_standard_genai_config(model_name=m, max_output_tokens=2048, temperature=0.7)
-                        try:
-                            response = client.models.generate_content(
-                                model=m,
-                                contents=humanize_prompt,
-                                config=cfg,
-                            )
-                        except Exception as call_err:
-                            err_lower = str(call_err).lower()
-                            if "thinking" in err_lower:
-                                cfg.thinking_config = None
-                                response = client.models.generate_content(
-                                    model=m,
-                                    contents=humanize_prompt,
-                                    config=cfg,
-                                )
-                            else:
-                                raise call_err
-
-                        res_text = extract_clean_text(response)
-                        if res_text:
-                            if res_text.startswith(('"', "“")) and res_text.endswith(('"', "”")):
-                                res_text = res_text[1:-1].strip()
-                            record_model_success(m)
-                            return res_text
-                    except Exception as model_err:
-                        record_model_failure(m, model_err)
-                        print(f"[Humanizer] {m} (try {m_retry+1}) note: {model_err}")
-                        last_err = model_err
-                        me_str = str(model_err).upper()
-                        if "503" in me_str or "UNAVAILABLE" in me_str or "504" in me_str or "DEADLINE" in me_str:
-                            if m_retry == 0:
-                                time.sleep(0.8)
-                                continue
-                        break
-            if last_err:
-                raise last_err
-            return ""
-
-        humanized_result = execute_with_failover(_call_humanizer)
-        if not humanized_result:
-            raise RuntimeError("All Gemini models exhausted for humanizing.")
-
-        return jsonify({
-            "success": True,
-            "humanized_text": humanized_result,
-            "original_text": text,
-            "engine": "Gemini Anti-Detection Humanizer Engine",
-            "style": style,
-        })
-
+        set_thread_llm_from_settings(get_user_settings())
+        if not get_all_gemini_keys():
+            return jsonify({"error": "No AI provider key is configured. Add a key in Settings to use the Humanizer."}), 400
+        set_thread_deadline(humanizer.BUDGET_SECONDS)
+        # Render cuts a request at 180 s: scoring may run a little past the budget, never that far.
+        last = time.time() + humanizer.BUDGET_SECONDS + 35
+        result = humanizer.humanize(text, llm=_humanizer_llm, style=style, voice=voice,
+                                    score=lambda texts, model: ai_text_detector.score(
+                                        texts, model, timeout=max(1.0, min(60.0, last - time.time()))))
+        if not result["changed"] and result["error"]:
+            return jsonify({"error": f"Nothing was changed: {result['error']}."}), 503
+        return jsonify({"success": True, "humanized_text": result.pop("text"), "original_text": text, "style": style,
+                        "engine": "Checked rewrite", **result})
     except Exception as e:
-        return jsonify({"error": f"Humanizing failed: {str(e)}"}), 500
+        logger.exception("[Humanizer] failed")
+        return jsonify({"error": f"Humanizing failed: {str(e)[:200]}"}), 500
     finally:
         clear_thread_gemini_keys()
 

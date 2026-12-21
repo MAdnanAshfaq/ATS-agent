@@ -1498,7 +1498,7 @@
       <div class="hero-section" style="margin-bottom:28px;">
         <h1 class="hero-title">AI Content Verification Lab</h1>
         <p class="hero-subtitle">
-          Multi-signal AI Detection & Humanizer Studio. Isolated testing environment.
+          Check if a text reads as AI-written, and rewrite it so it reads like you.
         </p>
 
         <!-- Sub-tabs for Detector vs Humanizer -->
@@ -1546,43 +1546,12 @@
             <div class="config-field" style="margin-top:16px;">
               <label class="config-label" for="ai-lab-signal-mode">
                 <i class="fa-solid fa-sliders" style="color:var(--accent-cyan);"></i>
-                Detection Mode / Signal Focus
+                Which detector to show
               </label>
               <select id="ai-lab-signal-mode" class="config-input" onchange="applySignalFilter()" style="cursor:pointer;">
-                <option value="combined">Combined Multi-Signal (Recommended: Hybrid)</option>
-                <option value="classifier">Classifier Only (RoBERTa / TMR / PirateXX)</option>
-                <option value="perplexity">Perplexity Only (Word Predictability)</option>
-                <option value="burstiness">Burstiness Only (Sentence Cadence &amp; Rhythm)</option>
+                <option value="general">Standard (recommended)</option>
+                <option value="strict">Strict (also flags a lot of real human writing)</option>
               </select>
-            </div>
-
-            <!-- Colab / HF connection inputs -->
-            <div class="config-field" style="margin-top:12px;">
-              <label class="config-label" for="ai-lab-colab-url">
-                <i class="fa-solid fa-flask" style="color:#10b981;"></i>
-                Colab API URL <span style="color:var(--text-muted); font-weight:400;">(TMR Hybrid Server)</span>
-              </label>
-              <input
-                type="text"
-                id="ai-lab-colab-url"
-                class="config-input"
-                placeholder="https://xxxx.gradio.live"
-                autocomplete="off"
-              >
-            </div>
-
-            <div class="config-field" style="margin-top:12px;">
-              <label class="config-label" for="ai-lab-hf-key">
-                <i class="fa-brands fa-huggingface" style="color:#f59e0b;"></i>
-                HuggingFace API Key <span style="color:var(--text-muted); font-weight:400;">(fallback model)</span>
-              </label>
-              <input
-                type="password"
-                id="ai-lab-hf-key"
-                class="config-input"
-                placeholder="hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                autocomplete="off"
-              >
             </div>
 
             <button class="btn btn-primary" id="ai-lab-detect-btn" onclick="runHfDetect()" style="width:100%; margin-top:18px; font-size:15px; padding:13px;">
@@ -1635,19 +1604,19 @@
               <!-- Multi-Signal Breakdown Card -->
               <div id="ai-lab-signals-breakdown" style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); border-radius:10px; padding:14px; margin-bottom:16px;">
                 <div style="font-size:12px; font-weight:600; color:var(--text-primary); margin-bottom:10px; display:flex; align-items:center; gap:6px;">
-                  <i class="fa-solid fa-chart-pie text-cyan"></i> Linguistic Signal Breakdown
+                  <i class="fa-solid fa-chart-pie text-cyan"></i> Both detectors
                 </div>
                 <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; text-align:center;">
                   <div style="background:rgba(0,0,0,0.2); padding:8px 6px; border-radius:6px;">
-                    <div style="font-size:10px; color:var(--text-muted);">Classifier</div>
+                    <div style="font-size:10px; color:var(--text-muted);">Standard</div>
                     <div id="signal-val-classifier" style="font-size:14px; font-weight:700; color:var(--text-primary); margin-top:2px;">--</div>
                   </div>
                   <div style="background:rgba(0,0,0,0.2); padding:8px 6px; border-radius:6px;">
-                    <div style="font-size:10px; color:var(--text-muted);">Perplexity</div>
+                    <div style="font-size:10px; color:var(--text-muted);">Strict</div>
                     <div id="signal-val-ppl" style="font-size:14px; font-weight:700; color:var(--text-primary); margin-top:2px;">--</div>
                   </div>
                   <div style="background:rgba(0,0,0,0.2); padding:8px 6px; border-radius:6px;">
-                    <div style="font-size:10px; color:var(--text-muted);">Burstiness</div>
+                    <div style="font-size:10px; color:var(--text-muted);">Words</div>
                     <div id="signal-val-burst" style="font-size:14px; font-weight:700; color:var(--text-primary); margin-top:2px;">--</div>
                   </div>
                 </div>
@@ -1702,7 +1671,7 @@
               <div class="feature-icon-badge"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
               <div>
                 <div class="section-title" style="font-weight:700; font-size:14.5px;">AI Text to Humanize</div>
-                <div class="section-sub" style="font-size:12px; color:var(--t2);">Rewrites with natural burstiness & removes robotic AI patterns</div>
+                <div class="section-sub" style="font-size:12px; color:var(--t2);">Writes many versions, checks numbers and names, picks the one that reads most human</div>
               </div>
             </div>
 
@@ -1725,6 +1694,16 @@
               </select>
             </div>
 
+            <div class="config-field" style="margin-top:14px;">
+              <label class="config-label" for="humanize-voice">
+                <i class="fa-solid fa-feather text-purple"></i>
+                Something you wrote yourself <span style="color:var(--text-muted); font-weight:400;">(optional)</span>
+              </label>
+              <textarea id="humanize-voice" class="code-textarea" maxlength="6000"
+                style="min-height:80px; font-family:var(--font-body); font-size:13px; line-height:1.5; resize:vertical;"
+                placeholder="An email, a message or a post in your own words, 100 words or more. The rewrite follows how it sounds. Remembered in this browser, and sent to the AI model with your text."></textarea>
+            </div>
+
             <button class="btn btn-primary" id="humanize-run-btn" onclick="runHumanizer()" style="width:100%; margin-top:20px; font-size:14.5px; padding:12px;">
               <i class="fa-solid fa-arrows-rotate"></i> Humanize Text Now
             </button>
@@ -1736,7 +1715,7 @@
               <div class="feature-icon-badge"><i class="fa-solid fa-check-double"></i></div>
               <div>
                 <div class="section-title" style="font-weight:700; font-size:14.5px;">Humanized Result</div>
-                <div class="section-sub" id="humanize-engine-badge" style="font-size:12px; color:var(--t2);">Engine: Gemini Anti-Detection</div>
+                <div class="section-sub" id="humanize-engine-badge" style="font-size:12px; color:var(--t2);">Scored before and after on this server</div>
               </div>
             </div>
 
@@ -1749,11 +1728,13 @@
             <!-- Loading spinner -->
             <div id="humanize-loading" class="hidden" style="text-align:center; padding:60px 20px;">
               <i class="fa-solid fa-spinner fa-spin text-purple" style="font-size:38px; margin-bottom:14px; display:block;"></i>
-              <p style="color:var(--text-muted); font-size:14px;">Humanizing sentence structures &amp; injecting natural cadence...</p>
+              <p style="color:var(--text-muted); font-size:14px;">Writing versions of every sentence, checking the facts and scoring them. This takes one to two minutes...</p>
             </div>
 
             <!-- Result Box -->
             <div id="humanize-result-box" class="hidden">
+              <div id="humanize-score" style="font-size:14px; font-weight:700; color:var(--t0); margin-bottom:6px;"></div>
+              <ul id="humanize-notes" style="margin:0 0 12px; padding-left:18px; font-size:12.5px; color:var(--t2); line-height:1.5;"></ul>
               <textarea
                 id="humanize-output-text"
                 class="code-textarea"
@@ -1777,8 +1758,8 @@
       </div>
       <div style="margin-top:20px; padding:14px 18px; border-radius:var(--r-md); background:var(--surface-inset); border:1px solid var(--border-base); font-size:12px; color:var(--t2); line-height:1.6;">
         <i class="fa-solid fa-shield-halved" style="color:var(--accent); margin-right:6px;"></i>
-        The model uses HuggingFace Inference API. Text is analyzed securely.
-        <span style="display:block; margin-top:4px;"><strong>HF Key:</strong> Add <code>HF_API_KEY=hf_xxxx</code> to your <code>.env</code> file to enable local detector calls without manual entry.</span>
+        The detector runs on this server: your text is not sent to a detection service. No detector is always right, short text is the
+        hardest, and another checker can give a different answer.
       </div>
     </section>
 
@@ -2882,7 +2863,7 @@
   <script type="module" src="/static/antigravity/MainParticlesComponent.js"></script>
 
   <!-- JavaScript Application Bundle -->
-  <script src="/static/app.js?v=22"></script>
+  <script src="/static/app.js?v=23"></script>
   <script src="/static/outreach.js?v=7"></script>
 </body>
 </html>
