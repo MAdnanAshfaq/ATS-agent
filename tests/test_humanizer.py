@@ -162,5 +162,80 @@ class TestEndpoints(unittest.TestCase):
         self.assertIn("memory", r.get_json()["error"])
 
 
+class TestModelCalls(unittest.TestCase):
+    """(Regression: two "503 high demand" answers in a row ended the run with
+    "the AI model did not answer".)"""
+
+    def call(self, *answers):
+        import app
+        import gemini_client as g
+        answers = list(answers)
+        self.models = []
+
+        def generate(model, contents, config):
+            self.models.append(model)
+            a = answers.pop(0) if len(answers) > 1 else answers[0]
+            if isinstance(a, Exception):
+                raise a
+            return MagicMock(text=a)
+        client = MagicMock()
+        client.models.generate_content = generate
+        g._MODEL_COOLDOWNS.clear()
+        g.set_thread_llm_from_settings({"GEMINI_API_KEY": "test-key-for-the-humanizer"})
+        try:
+            with patch.object(g, "get_gemini_client", return_value=client), patch.object(app.time, "sleep"), \
+                 patch.object(g, "extract_clean_text", side_effect=lambda r: r.text):
+                return app._humanizer_llm("p", 1.0)
+        finally:
+            g.clear_thread_gemini_keys()
+            g._MODEL_COOLDOWNS.clear()
+
+    def test_busy_provider_is_tried_again(self):
+        busy = RuntimeError("503 UNAVAILABLE. high demand")
+        self.assertEqual(self.call(busy, busy, busy, '{"1": ["a"]}'), {"1": ["a"]})
+
+    def test_unreadable_answer_is_tried_again(self):
+        self.assertEqual(self.call("Sure! Here", '{"1": ["a"]}'), {"1": ["a"]})
+
+    def test_the_reason_is_named(self):
+        for err, words in (("503 UNAVAILABLE", "overloaded"), ("429 RESOURCE_EXHAUSTED retry in 11.403s", "per minute"),
+                           ("429 RESOURCE_EXHAUSTED GenerateRequestsPerDayPerProjectPerModel-FreeTier 53.401", "for today"),
+                           ("400 INVALID_ARGUMENT API_KEY_INVALID", "refused"), ("The read operation timed out", "too long")):
+            with self.assertRaisesRegex(RuntimeError, words):
+                self.call(RuntimeError(err))
+
+    def test_client_stays_open_until_the_answer(self):
+        """(Regression: the client was a temporary, closed before the request was sent.)"""
+        import app
+        import gemini_client as g
+
+        class Models:
+            open = True
+
+            def generate_content(self, **kw):
+                if not self.open:
+                    raise RuntimeError("Cannot send a request, as the client has been closed.")
+                return MagicMock(text='{"1": ["a"]}')
+
+        class Client:                      # like genai.Client: closes when nothing refers to it
+            def __init__(self):
+                self.models = Models()
+
+            def __del__(self):
+                self.models.open = False
+        g.set_thread_llm_from_settings({"GEMINI_API_KEY": "test-key-for-the-humanizer"})
+        try:
+            with patch.object(g, "get_gemini_client", side_effect=lambda **kw: Client()), patch.object(app.time, "sleep"), \
+                 patch.object(g, "extract_clean_text", side_effect=lambda r: r.text):
+                self.assertEqual(app._humanizer_llm("p", 1.0), {"1": ["a"]})
+        finally:
+            g.clear_thread_gemini_keys()
+
+    def test_refused_key_is_not_tried_over_and_over(self):
+        with self.assertRaises(RuntimeError):
+            self.call(RuntimeError("400 API_KEY_INVALID"))
+        self.assertEqual(len(self.models), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -725,39 +725,98 @@ def hf_detect():
 #  AI LAB — Humanizer (humanizer.py: many versions, facts checked, best one measured)
 # ─────────────────────────────────────────────────────────────────────────────
 
-# The fast models: the larger ones allow few free calls a day and the resume
-# pipeline needs those.
+# The fast models first: the larger ones allow few free calls a day and the resume
+# pipeline needs those, so they are only the last resort.
 _HUMANIZER_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"]
+_HUMANIZER_LAST_RESORT = ["gemini-3.5-flash", "gemini-3.6-flash", "gemini-2.5-flash"]
+_HUMANIZER_WAITS = (0, 3, 7)      # seconds before each pass: "503 high demand" usually clears in seconds
+_HUMANIZER_REASONS = {
+    "daily": "your AI key has used up its free calls for today. They come back within a day; another key in Settings works "
+             "at once",
+    "quota": "your AI key is over its limit of calls per minute. Try again in a minute, or add a second key in Settings",
+    "key": "your AI key was refused. Check it in Settings",
+    "busy": "the AI provider is overloaded right now. Try again in a minute, or add a second key in Settings",
+    "slow": "the AI model took too long. Try again, or use a shorter text",
+    "format": "the AI model sent an unreadable answer. Try again",
+    "other": "the AI provider returned an error",
+}
+
+
+def _humanizer_failure(exc: Exception) -> str:
+    from gemini_client import is_quota_error
+    if isinstance(exc, ValueError):          # json.JSONDecodeError included
+        return "format"
+    msg = f"{type(exc).__name__} {exc}".upper()
+    # Status codes as whole words: a quota error's long text can hold "403" inside another number.
+    code = next(iter(re.findall(r"(?<![\d.])(401|403|408|429|500|502|503|504)(?![\d.])", msg)), "")
+    if code == "429" or is_quota_error(exc):
+        return "daily" if "PERDAY" in msg.replace("_", "").replace(" ", "") else "quota"
+    if code in ("401", "403") or any(x in msg for x in ("API_KEY_INVALID", "API KEY", "PERMISSION_DENIED", "UNAUTHENTICATED", "UNAUTHORIZED")):
+        return "key"
+    if any(x in msg for x in ("TIMEOUT", "TIMED OUT", "DEADLINE")) or code in ("408", "504"):
+        return "slow"
+    if any(x in msg for x in ("UNAVAILABLE", "OVERLOADED", "HIGH DEMAND", "INTERNAL", "CONNECT")) or code in ("500", "502", "503"):
+        return "busy"
+    return "other"
 
 
 def _humanizer_llm(prompt: str, temperature: float):
-    """One JSON call on this thread's keys. Raises with a message for the user."""
+    """One JSON call on this thread's keys, tried again when the provider is only busy.
+    Raises with a message that tells the user what to do."""
     from gemini_client import (
         get_active_entry, get_all_gemini_keys, get_candidate_models, get_gemini_client, get_standard_genai_config,
-        extract_clean_text, is_quota_error, record_model_failure, record_model_success, rotate_key, thread_time_left)
+        extract_clean_text, record_model_failure, record_model_success, rotate_key, thread_time_left)
     from danis_engine import _clean_json
-    quota = False
-    for _ in range(max(1, len(get_all_gemini_keys()))):
-        gemini = get_active_entry().get("provider") == "gemini"
-        for model in get_candidate_models(_HUMANIZER_MODELS if gemini else None):
-            left = thread_time_left()
-            if left is not None and left < 5:
-                raise RuntimeError("the AI model took too long")
-            try:
-                response = get_gemini_client().models.generate_content(
-                    model=model, contents=prompt,
-                    config=get_standard_genai_config(model_name=model, max_output_tokens=8192, temperature=temperature,
-                                                     top_p=0.95, is_json=True))
-                out = json.loads(_clean_json(extract_clean_text(response)))
-                record_model_success(model)
-                return out
-            except Exception as exc:
-                record_model_failure(model, exc)
-                quota = quota or is_quota_error(exc)
-                print(f"[Humanizer] {model} note: {str(exc)[:160]}")
-        rotate_key(reason="Humanizer")
-    raise RuntimeError("your AI key has used up its free calls for now. The per-minute limit clears in a minute, the daily "
-                       "one the next day; another key in Settings works at once" if quota else "the AI model did not answer")
+    seen: list = []
+    dead: set = set()        # (key, model) pairs that will not work however often they are tried
+
+    def short_of_time(need: float) -> bool:
+        left = thread_time_left()
+        return left is not None and left < need
+
+    for n, wait in enumerate(_HUMANIZER_WAITS):
+        if n and seen and set(seen) <= {"quota", "daily", "key"}:
+            if "quota" not in seen:
+                break           # nothing here gets better by waiting
+            wait = 20           # a per-minute limit: give it time to clear
+        if wait and not short_of_time(wait + 10):
+            time.sleep(wait)
+        for _ in range(max(1, len(get_all_gemini_keys()))):
+            entry = get_active_entry()
+            if entry.get("provider") == "gemini":
+                models = get_candidate_models(_HUMANIZER_MODELS) + (_HUMANIZER_LAST_RESORT if n else [])
+            else:
+                models = get_candidate_models(None)
+            for model in models:
+                spot = (entry.get("key"), model)
+                if spot in dead or (entry.get("key"), "*") in dead:
+                    continue
+                if short_of_time(5):
+                    raise RuntimeError(_HUMANIZER_REASONS[seen[-1] if seen else "slow"])
+                try:
+                    # Keep the client in a variable: a temporary one is garbage-collected, and with it
+                    # its connection, before the request is sent ("client has been closed").
+                    client = get_gemini_client(timeout_seconds=40)
+                    response = client.models.generate_content(
+                        model=model, contents=prompt,
+                        config=get_standard_genai_config(model_name=model, max_output_tokens=8192, temperature=temperature,
+                                                         top_p=0.95, is_json=True))
+                    out = json.loads(_clean_json(extract_clean_text(response)))
+                    record_model_success(model)
+                    return out
+                except Exception as exc:
+                    why = _humanizer_failure(exc)
+                    seen.append(why)
+                    if why != "format":
+                        record_model_failure(model, exc)
+                    if why == "key":
+                        dead.add((entry.get("key"), "*"))
+                    elif why in ("daily", "other"):
+                        dead.add(spot)
+                    print(f"[Humanizer] {model} {why}: {str(exc)[:160]}")
+            rotate_key(reason="Humanizer")
+    why = next((w for w in ("busy", "slow", "format", "quota", "daily", "key") if w in seen), "other")
+    raise RuntimeError(_HUMANIZER_REASONS[why])
 
 
 @app.route("/api/humanize", methods=["POST"])
