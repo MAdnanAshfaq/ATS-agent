@@ -213,7 +213,8 @@ def audit_resume_dict(resume: dict, tells: dict[str, Any] | None = None) -> dict
         if bw == "dynamic":
             # Technical uses ("dynamic programming", "dynamic SQL", "dynamic pricing") are fine.
             pattern = r'\bdynamic(?= (?:and|team|teams|environment|environments|professional|leader|individual|role|workplace|company)\b)'
-        if re.search(pattern, full_text):
+        # An employer called "Cornerstone ..." is a name, not the cliché: only the lowercase word counts.
+        if re.search(pattern, "\n".join(prose_parts) if bw == "cornerstone" else full_text):
             banned_found.append(bw)
             findings.append(f"Banned AI tell word detected: '{bw}'")
 

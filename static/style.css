@@ -6911,7 +6911,7 @@ select.config-input option { background: var(--card); color: var(--t0); }
   background: rgba(0,0,0,0.2);
   border-bottom: 1px solid rgba(255,255,255,0.05);
   font-size: 0.76rem;
-  max-height: 260px;
+  max-height: min(60vh, 520px);
   overflow-y: auto;
   flex-shrink: 0;
 }
@@ -6934,6 +6934,18 @@ select.config-input option { background: var(--card); color: var(--t0); }
 .hb-memory-forget { background: none; border: none; color: #64748b; cursor: pointer; padding: 2px 4px; }
 .hb-memory-forget:hover { color: #ef4444; }
 .hb-memory-empty { color: #64748b; line-height: 1.5; }
+#hollabuddy-memory-btn { position: relative; }
+.hb-memory-badge { position: absolute; top: -4px; right: -4px; min-width: 15px; padding: 0 3px; border-radius: 8px;
+  background: #ef4444; color: #fff; font-size: 0.62rem; font-weight: 700; line-height: 15px; text-align: center; }
+.hb-memory-badge.hidden { display: none; }
+.hb-memory-ask { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.hb-memory-ask input, .hb-memory-ask select { flex: 1 1 150px; min-width: 0; padding: 5px 8px; border-radius: 6px;
+  border: 1px solid #475569; background: transparent; color: inherit; font-size: 0.75rem; }
+.hb-memory-ask select option { color: #0f172a; }
+.hb-memory-ask button { padding: 5px 10px; border-radius: 6px; border: 1px solid #475569; background: none; color: inherit;
+  font-size: 0.72rem; cursor: pointer; }
+.hb-memory-ask button.primary { background: #0891b2; border-color: #0891b2; color: #fff; }
+.hb-memory-error { flex-basis: 100%; color: #ef4444; font-size: 0.7rem; }
 html[data-theme="light"] .hb-memory-panel { background: #F8FAFC; border-bottom: 1px solid #E2E8F0; }
 html[data-theme="light"] .hb-memory-item { background: #EEF2F7; }
 html[data-theme="light"] .hb-memory-section { color: #475569; }

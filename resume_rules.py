@@ -748,6 +748,23 @@ def _carried(master_bullet: str, role_text_words: set[str], have_numbers: set[st
     return len(words & role_text_words) / len(words) >= CARRIED_MIN
 
 
+_FACT_FRAME = re.compile(r'^At [^:]{1,80}: | \(result of: ".*"\)$')
+
+
+def lost_confirmed_results(old: str, new: str, confirmed_text: str) -> list[str]:
+    """Things the candidate confirmed that `old` says and `new` no longer does."""
+    out = []
+    for line in (confirmed_text or "").splitlines():
+        fact = _FACT_FRAME.sub("", _FACT_FRAME.sub("", line.strip()))
+        words = _content_words(fact)
+        if not words or bullet_grounding(fact, [old]) < 0.6:
+            continue
+        gone = {_norm_number(t) for t in _numbers_in(fact)} & {_norm_number(t) for t in _numbers_in(old)}
+        if bullet_grounding(fact, [new]) < 0.4 or gone - {_norm_number(t) for t in _numbers_in(new)}:
+            out.append(fact)
+    return out
+
+
 def dropped_master_bullets(master: dict, final: dict) -> list[dict]:
     """Master bullets whose work no longer shows anywhere in the tailored role:
     the rewrite dropped real evidence (a system, a result, a number) instead of
@@ -1646,7 +1663,7 @@ def order_bullets_by_strength(final: dict, must: Optional[list[str]] = None) -> 
     return out, notes
 
 
-def impact_gaps(final: dict, master: Optional[dict] = None) -> list[dict]:
+def impact_gaps(final: dict, master: Optional[dict] = None, confirmed_text: str = "") -> list[dict]:
     """Per role: bullets that only list duties (no result) and bullets with no
     scale. 'master_has' says whether the master gives that role any result or
     figure the line could use; when it does not, only the candidate can supply one."""
@@ -1657,7 +1674,7 @@ def impact_gaps(final: dict, master: Optional[dict] = None) -> list[dict]:
         if not bl:
             continue
         mb = [str(b) for b in (m_roles[i].get("bullets") or [])] if i < len(m_roles) else []
-        src = "\n".join(mb)
+        src = "\n".join(mb) + "\n" + (confirmed_text or "")   # a result the candidate confirmed is real
 
         def unbacked(b: str, src: str = src) -> str:
             # A gain word the master never states ("Accelerated ...") is not a result.
@@ -1756,7 +1773,9 @@ def strengthen_openers(final: dict, master: Optional[dict] = None) -> tuple[dict
                 rest = b[m.end():]
                 new = _gerund_to_past(m.group(1)).capitalize() + (" " + rest if rest else "")
             elif weak_opener(b) and mb:
-                src = max(mb, key=lambda x: _overlap(x, b))
+                # Compared sentence by sentence: "Built X. Worked with HR on Y." must
+                # not turn the second sentence into "Built HR on Y".
+                src = max((u for x in mb for u in _master_units(x)), key=lambda u: _overlap(u, b))
                 om = _OWNERSHIP_OPENER.match(src)
                 if om and _overlap(src, b) >= 0.35:
                     verb = om.group(0).strip()

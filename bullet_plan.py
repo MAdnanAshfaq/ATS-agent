@@ -101,6 +101,36 @@ def _source(slot: dict) -> str:
     return " ".join(slot["sources"])
 
 
+def _same_text(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
+
+
+def attach_results(slots: list[dict], results: Optional[list[dict]]) -> int:
+    """Give each slot the result the candidate confirmed for its master bullet."""
+    n = 0
+    for r in results or []:
+        about = _same_text(r.get("about"))
+        s = next((s for s in slots if about and about in _same_text(_source(s)) and not s.get("result")), None)
+        if s and str(r.get("text") or "").strip():
+            s["result"] = str(r["text"]).strip()
+            n += 1
+    return n
+
+
+SHORT_SOURCE = 18   # a bullet with this little in it reads best short
+SHORT_MAX = 18
+RESULT_ROOM = 8     # extra words a bullet may use to say the result the candidate confirmed
+
+
+def set_lengths(slots: list[dict]) -> None:
+    """Drafts that keep coming out the same length get a length per bullet, from how
+    much the candidate's own bullet has to say."""
+    for s in slots:
+        if s.get("result"):
+            continue
+        s["length"] = "short" if _words(_source(s)) <= SHORT_SOURCE else "long"
+
+
 # ── Keyword plan ─────────────────────────────────────────────────────────────
 def _role_end_year(role: dict) -> Optional[int]:
     from resume_report import _year_span
@@ -242,6 +272,11 @@ def write_prompt(slots: list[dict], master: dict, p: dict, *, role: str, company
             item["may_add"] = p["may"][s["id"]]
         if p["keep"].get(s["id"]):
             item["keep"] = p["keep"][s["id"]]
+        if s.get("result"):
+            item["result"] = s["result"]
+            item["length"] = f"at most {MAX_WORDS + RESULT_ROOM - 2} words"
+        if s.get("length"):
+            item["length"] = f"at most {SHORT_MAX - 2} words" if s["length"] == "short" else f"22-{MAX_WORDS} words"
         if feedback and s["id"] in feedback:
             item["your_last_try"] = feedback[s["id"]]["text"]
             item["fix_this"] = feedback[s["id"]]["problems"]
@@ -286,7 +321,10 @@ RULES FOR EVERY BULLET:
    some long (20-28 words), never all the same.
 6. Plain words. Never "such as", "e.g.", "experience with", "leveraged", "utilized", "spearheaded".
 7. Vary the opening verbs: no verb opens more than two bullets.
-8. If an item has "fix_this", your last try broke those rules: rewrite it from the source again, fixing them.
+   If an item has "length", follow it.
+8. If an item has "result", the candidate confirmed it: say it in the bullet, with its numbers exactly as given, usually
+   as the closing clause. It counts as part of the source.
+9. If an item has "fix_this", your last try broke those rules: rewrite it from the source again, fixing them.
 {facts_block}{lessons_block}{summary_task}
 ITEMS:
 {json.dumps(items, ensure_ascii=False, indent=0)}
@@ -361,8 +399,20 @@ def check(slot: dict, text: str, p: dict, *, job_keywords: list[str], unshown: l
     if not text:
         return ["empty"]
     src = _source(slot)
+    result = str(slot.get("result") or "")
+    confirmed_text = "\n".join(t for t in (confirmed_text, result) if t)
     problems = []
-    if _words(text) > MAX_WORDS + WORD_SLACK:
+    if slot.get("length") == "short" and _words(text) > max(SHORT_MAX, _words(src)):
+        problems.append(f"too long for this bullet; at most {SHORT_MAX - 2} words")
+    if result:
+        if _nums(result) - _nums(text) or (not _nums(result) and rr.bullet_grounding(result, [text]) < 0.4):
+            problems.append(f'leaves out the result the candidate confirmed: "{result}"')
+    # A merged or two-part bullet must still tell every part.
+    words = rr._content_words(text)
+    for unit in [u for x in slot["sources"] for u in rr._master_units(x)] if slot.get("kind") != "note" else []:
+        if not rr._carried(unit, words, _nums(text)):
+            problems.append(f'loses this part of the source: "{unit[:140]}"')
+    if _words(text) > MAX_WORDS + (RESULT_ROOM if result else WORD_SLACK):
         problems.append(f"over {MAX_WORDS} words")
     gone = [t for t in tools or [] if keyword_present(t, src) and not keyword_present(t, text)]
     # "Spark SQL" kept as "SQL", or "Fabric Warehouse" inside a longer name, is not a loss.
@@ -388,7 +438,7 @@ def check(slot: dict, text: str, p: dict, *, job_keywords: list[str], unshown: l
     lost = _nums(src) - _nums(text)
     if lost:
         problems.append("dropped the source's number(s): " + ", ".join(sorted(lost)))
-    if rr.bullet_grounding(text, slot["sources"]) < GROUNDING_MIN:
+    if rr.bullet_grounding(text, slot["sources"] + ([src + " " + result] if result else [])) < GROUNDING_MIN:
         problems.append("drifted away from the source's real work")
     claims = [m.group(0) for m in rr.RESULT_CLAIM.finditer(text) if not rr._supported(m.group(0), src + "\n" + confirmed_text)]
     if claims:
@@ -418,7 +468,8 @@ def check(slot: dict, text: str, p: dict, *, job_keywords: list[str], unshown: l
 def write(master: dict, *, role: str, company: str, must_have: list[str], nice_to_have: list[str],
           practices: list[str], unshown: list[str], contexts: Optional[dict] = None,
           confirmed_text: str = "", facts: str = "", lessons: str = "",
-          notes: str = "", llm: Optional[Callable[..., Any]] = None,
+          notes: str = "", results: Optional[list[dict]] = None, strict: Optional[list[str]] = None,
+          llm: Optional[Callable[..., Any]] = None,
           log: Callable[[str], None] = lambda m: None) -> Optional[dict]:
     """A draft in the writer's format ({summary, skills, experience, projects}) plus
     "_plan" stats, or None when the model is unavailable (the caller falls back)."""
@@ -433,6 +484,9 @@ def write(master: dict, *, role: str, company: str, must_have: list[str], nice_t
     lines = [l.strip(" -*•\t") for l in (notes or "").splitlines()]
     for n, line in enumerate([l for l in lines if _words(l) >= 4][:MAX_NOTE_BULLETS]):
         slots.append({"id": f"note{n}", "role": 0, "sources": [line], "kind": "note"})
+    n_results = attach_results(slots, results)
+    if "rhythm" in (strict or []):
+        set_lengths(slots)
     contexts = contexts or {}
     unshown = [str(t) for t in unshown or []]
     unshown_l = {t.lower() for t in unshown}
@@ -452,7 +506,8 @@ def write(master: dict, *, role: str, company: str, must_have: list[str], nice_t
         f"{n_add} must-have keyword(s) assigned to the work they fit"
         + (f", {sum(len(v) for v in p['may'].values())} job practice(s) offered where the work really is that practice"
            if any(p["may"].values()) else "")
-        + (f"; no believable home for: {', '.join(p['unplaced'])} (Skills only)" if p["unplaced"] else "") + ".")
+        + (f"; no believable home for: {', '.join(p['unplaced'])} (Skills only)" if p["unplaced"] else "")
+        + (f"; {n_results} result(s) you confirmed go into the bullets they belong to" if n_results else "") + ".")
 
     years = rr.career_years(master)
     job_keywords = list(dict.fromkeys(list(must_have) + list(nice_to_have) + list(practices)))
@@ -498,7 +553,11 @@ def write(master: dict, *, role: str, company: str, must_have: list[str], nice_t
         bullets = []
         for s in (x for x in slots if x["role"] == i):
             if s["id"] in bad:
-                bullets.extend(s["sources"])
+                own = list(s["sources"])
+                if s.get("result"):   # never dropped silently, even if the line runs long
+                    r = s["result"].rstrip(".")
+                    own[-1] = f"{own[-1].rstrip('.')}. {r[0].upper() + r[1:]}."
+                bullets.extend(own)
             else:
                 bullets.append(texts[s["id"]])
         experience.append({"title": e.get("title") or e.get("role") or "", "company": e.get("company", ""),

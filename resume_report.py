@@ -315,7 +315,7 @@ def build_resume_report(
         add("warning", "writing_style", "pipeline", f"{co} mixes present and past tense across its bullets; use one tense per role.")
 
     # ── Impact, scale, hierarchy, tone: how a recruiter skims ────────────────
-    impact = rr.impact_gaps(resume, base)
+    impact = rr.impact_gaps(resume, base, confirmed_text)
     ask_results = []
     for g in impact[:3]:
         if g["bullets"] >= 2 and g["impact_share"] < rr.MIN_IMPACT_SHARE:

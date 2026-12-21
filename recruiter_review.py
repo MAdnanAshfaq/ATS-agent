@@ -291,6 +291,8 @@ def _line_problems(new: str, old: str, where: str, role_master: list[str], maste
     claims = [k for k in unshown if keyword_present(k, new)]
     if claims:
         why.append("claims a tool your master resume does not show: " + ", ".join(claims))
+    if rr.lost_confirmed_results(old, new, confirmed_text):
+        why.append("leaves out a result the candidate confirmed")
     if dropped:
         why.append("drops job keyword(s) the line carried: " + ", ".join(dropped))
     added = [k for k in keywords if keyword_present(k, new) and not keyword_present(k, old)
@@ -518,7 +520,7 @@ def candidate_questions(resume: dict, master: dict, confirmed_text: str = "", ro
     about in confirmed_text are skipped."""
     told = confirmed_text or ""
     asked: list[dict] = []
-    for g in rr.impact_gaps(resume, master)[:2]:
+    for g in rr.impact_gaps(resume, master, told)[:2]:
         for b in g["task_only"]:
             if told and rr._overlap(b, told) >= 0.3:
                 continue

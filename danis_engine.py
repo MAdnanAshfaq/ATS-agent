@@ -86,7 +86,7 @@ _ANYWHERE_SWAPS = [
     (r"\bsynergies\b", "gains"), (r"\bsynergy\b", "collaboration"),
     (r"\brobust\b", "reliable"), (r"\bholistic\b", "end-to-end"), (r"\bmultifaceted\b", "varied"),
     (r"\bgame-changer\b", "major improvement"), (r"\bbeacon\b", "example"),
-    (r"\bcornerstone\b", "core"), (r"\blinchpin\b", "core"), (r"\bvibrant\b", "active"),
+    (r"\b(?-i:cornerstone)\b", "core"), (r"\blinchpin\b", "core"), (r"\bvibrant\b", "active"),
     (r"\bparamount\b", "essential"), (r"\brelentless\b", "steady"), (r"\bunwavering\b", "steady"),
     (r"\bcrucible\b", "test"), (r"\bmyriad of\b", "many"), (r"\bmyriad\b", "many"),
     (r"\ba plethora of\b", "many"), (r"\bplethora of\b", "many"), (r"\bplethora\b", "many"),
@@ -998,6 +998,8 @@ def execute_danis_engine_pipeline(
     target_keywords: Optional[list[str]] = None,
     lessons: str = "",
     remembered_facts: str = "",
+    confirmed_results: Optional[list[dict]] = None,
+    recurring_mistakes: Optional[list[str]] = None,
 ) -> dict[str, Any]:
     """
     Main Orchestrator for Dani's Multi-Agent Engine.
@@ -1086,6 +1088,7 @@ def execute_danis_engine_pipeline(
                 base_resume, role=role, company=company, must_have=must_have, nice_to_have=nice_to_have,
                 practices=show_in_work, unshown=unconfirmed_tools, contexts=keyword_contexts or {},
                 confirmed_text=confirmed, facts=remembered_facts, lessons=lessons, notes=custom_bullets,
+                results=confirmed_results, strict=recurring_mistakes,
                 log=lambda m: log(4, "Planned Writer", m, status="working"))
         except Exception as e:
             print(f"[Dani's Engine] Planned writer error: {e}")
@@ -1182,7 +1185,7 @@ def execute_danis_engine_pipeline(
             break
         log(5, "Keyword Coverage", f"{len(absent)} keyword(s) not yet in any bullet: {', '.join(absent[:12])}. Weaving pass {weave_round + 1}...", status="working")
         woven = run_keyword_weave_phase(draft, absent, keyword_contexts=keyword_contexts, role=role, company=company)
-        woven = deterministic_voice_cleanup(woven)
+        woven = _keep_real_evidence(draft, deterministic_voice_cleanup(woven), base_resume, confirmed)
         still = _keywords_absent_from_prose(woven, must_have)
         if len(still) < len(absent):
             draft, absent = woven, still
@@ -1409,7 +1412,7 @@ def execute_danis_engine_pipeline(
         edited = run_editor_phase(merged, [f["issue"] for f in fixable], client,
                                   ats_profile=profile, jd_keywords=all_targets, extra_findings=era_or_kw,
                                   base_resume=base_resume)
-        candidate = _shape(_merge_text_edits(merged, edited))
+        candidate = _shape(_keep_real_evidence(merged, _merge_text_edits(merged, edited), base_resume, confirmed))
         new_report = build_resume_report(candidate, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
                                  confirmed_text=confirmed)
         lost_kw = len(new_report["keywords_missing"]) > len(report["keywords_missing"]) or \
@@ -1422,8 +1425,9 @@ def execute_danis_engine_pipeline(
             lost = [k for k in _keywords_absent_from_prose(candidate, must_have) if k not in before]
             if lost:
                 log(5, "Final Quality Gate", f"Re-placing {len(lost)} keyword(s) the rewrite dropped: {', '.join(lost)}", status="working")
-                repaired = _shape(deterministic_voice_cleanup(
-                    run_keyword_weave_phase(candidate, lost, keyword_contexts=keyword_contexts, role=role, company=company)))
+                repaired = _shape(_keep_real_evidence(candidate, deterministic_voice_cleanup(
+                    run_keyword_weave_phase(candidate, lost, keyword_contexts=keyword_contexts, role=role, company=company)),
+                    base_resume, confirmed))
                 rep2 = build_resume_report(repaired, base_resume, all_targets, role, profile, jd_text=jd_text, company=company,
                                  confirmed_text=confirmed)
                 if _must_gaps(rep2) <= _must_gaps(report) and len(rep2["keywords_missing"]) <= len(report["keywords_missing"]):
@@ -1488,6 +1492,40 @@ def execute_danis_engine_pipeline(
     if recruiter_summary:
         merged["_recruiter_review"] = recruiter_summary
     return merged
+
+
+def _keep_real_evidence(before: dict, after: dict, master: dict, confirmed_text: str = "") -> dict:
+    """Undo, bullet by bullet, a rewrite that lost a real tool, number, piece of
+    master work or confirmed result the line had. Weaving "Python" in by taking "Spark SQL" out changes a fact, and a gate
+    that then rejects the whole edit loses the good changes with the bad one."""
+    import resume_rules as rr
+    from ats_scoring import keyword_present
+    tools = [str(s).strip() for s in (master.get("skills") or []) if str(s).strip() and len(str(s).split()) <= 4]
+    out = json.loads(json.dumps(after))
+    old_roles = [e for e in (before.get("experience") or []) if isinstance(e, dict)]
+    new_roles = [e for e in (out.get("experience") or []) if isinstance(e, dict)]
+    m_roles = [e for e in (master.get("experience") or []) if isinstance(e, dict)]
+    for i, (o, n) in enumerate(zip(old_roles, new_roles)):
+        mb = [str(b) for b in (m_roles[i].get("bullets") or [])] if i < len(m_roles) else []
+        real, units = "\n".join(mb), [u for b in mb for u in rr._master_units(b)]
+        ob, nb = [str(b) for b in o.get("bullets") or []], [str(b) for b in n.get("bullets") or []]
+        for j, (old, new) in enumerate(zip(ob, nb)):
+            if old == new or old in nb:      # unchanged, or only moved
+                continue
+            lost = [t for t in tools if keyword_present(t, old) and keyword_present(t, real) and not keyword_present(t, new)]
+            nums = {rr._norm_number(t) for t in rr._numbers_in(old)} & {rr._norm_number(t) for t in rr._numbers_in(real)}
+            role_text = "\n".join(nb)
+            lost = [t for t in lost if not keyword_present(t, role_text)]   # still shown in another line of the role
+            old_words, old_nums = rr._content_words(old), {rr._norm_number(t) for t in rr._numbers_in(old)}
+            words, have = rr._content_words(role_text), {rr._norm_number(t) for t in rr._numbers_in(role_text)}
+            gone = any(rr._carried(u, old_words, old_nums) and not rr._carried(u, words, have) for u in units)
+            # A real result ("to cut runtime") reworded into a plain duty is a loss too.
+            gone = gone or any(rr._supported(m.group(0), real) and not rr._supported(m.group(0), role_text)
+                               for m in rr.RESULT_CLAIM.finditer(old))
+            if lost or gone or rr.lost_confirmed_results(old, new, confirmed_text) or nums - {rr._norm_number(t) for t in rr._numbers_in(role_text)}:
+                nb[j] = old
+        n["bullets"] = nb
+    return out
 
 
 def _merge_text_edits(current: dict, edited: Any) -> dict:

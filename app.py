@@ -3434,8 +3434,16 @@ def api_editor_save():
                 logger.warning(f"[Editor Save] Master guard note: {guard_err}")
 
         target_json.parent.mkdir(parents=True, exist_ok=True)
+        before_edit = None
+        if not is_master and target_json.exists():
+            try:
+                before_edit = json.loads(target_json.read_text(encoding="utf-8"))
+            except Exception as read_err:
+                logger.warning(f"[Editor Save] previous version note: {read_err}")
         with open(target_json, "w", encoding="utf-8") as f:
             json.dump(resume_obj, f, indent=2, ensure_ascii=False)
+        if before_edit:
+            _learn_from_edit(before_edit, resume_obj, str(resume_obj.get("target_company") or ""))
 
         # ── Database Sync (NeonDB) ────────────────────────────────────────────
         matched_run_id = None
@@ -4000,7 +4008,62 @@ def tailoring_memory_get():
     """What the system has learned for this user: the mistakes its drafts keep
     making (given to the writer) and the facts they confirmed to HollaBuddy."""
     import tailoring_memory as _tm
-    return jsonify({"success": True, **_tm.summary(_tm.load(current_user.username, get_user_output_dir()))})
+    return jsonify({"success": True, **_tm.summary(_tm.load(current_user.username, get_user_output_dir()),
+                                                   _master_for_memory())})
+
+
+def _master_for_memory() -> dict:
+    """The user's master resume: from the database when there is one (the disk copy
+    is gone after a Render restart), else from disk. {} when there is none."""
+    try:
+        if db_layer.is_db_available():
+            doc = db_layer.db_get_resume(current_user.username)
+            if isinstance(doc, dict) and doc.get("experience"):
+                return doc
+        path = get_user_resume_path()
+        if path and Path(path).exists():
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception as e:
+        logger.warning(f"[Memory] master read note: {e}")
+    return {}
+
+
+@app.route("/api/tailoring-memory/answer", methods=["POST"])
+@login_required
+def tailoring_memory_answer():
+    """One click or one line from the candidate: answer a question about a result,
+    confirm a suggested line as their own work, or dismiss either for good."""
+    import tailoring_memory as _tm
+    data = request.get_json(silent=True) or {}
+    item_id, action = str(data.get("id") or ""), str(data.get("action") or "")
+    text = str(data.get("text") or "").strip()
+    master = _master_for_memory()
+    if action == "answer":
+        if not 8 <= len(text) <= 300:
+            return jsonify({"success": False, "error": "Write one short sentence (8 to 300 characters)."}), 400
+        done = _tm.update(current_user.username, get_user_output_dir(), lambda m: _tm.answer(m, item_id, text, master))
+    elif action == "confirm":
+        company = str(data.get("company") or "").strip()
+        if company and company not in [str(e.get("company") or "") for e in master.get("experience") or [] if isinstance(e, dict)]:
+            return jsonify({"success": False, "error": "Pick one of your own employers."}), 400
+        done = _tm.update(current_user.username, get_user_output_dir(), lambda m: _tm.confirm(m, item_id, company))
+    elif action == "dismiss":
+        done = _tm.update(current_user.username, get_user_output_dir(), lambda m: _tm.dismiss(m, item_id))
+    else:
+        return jsonify({"success": False, "error": "Unknown action."}), 400
+    if not done:
+        return jsonify({"success": False, "error": "That item is no longer there."}), 404
+    return jsonify({"success": True})
+
+
+def _learn_from_edit(before, after, company: str = "") -> None:
+    """Work the candidate typed into a tailored resume by hand waits for their yes."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return
+    import tailoring_memory as _tm
+    master = _master_for_memory()
+    _tm.update(current_user.username, get_user_output_dir(),
+               lambda m: _tm.learn_from_edit(m, before, after, master=master, company=company))
 
 
 @app.route("/api/tailoring-memory/facts/<int:index>", methods=["DELETE"])
@@ -5964,6 +6027,8 @@ def save_preview_edits():
             merged_resume["section_headings"] = cur_hd
 
         updated_resume = merged_resume
+        if disk_tailored:
+            _learn_from_edit(disk_tailored, updated_resume, company)
 
         # Optional AI Polish
         if instruction:
@@ -6714,6 +6779,22 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
         import tailoring_memory as _tm
         _memory = _tm.load_for_run(user_username, _output_dir)
         _lessons = _tm.writer_block(_memory)
+        # Lines of the experience box that describe the job ("We are looking for...",
+        # "At least 4 years of...") are not the candidate's work: written as bullets
+        # they pushed real ones out. The rest is used, and kept to be confirmed once.
+        custom_bullets, _posting_lines = _tm.split_experience_notes(custom_bullets)
+        if _posting_lines:
+            send_log(4, "Experience Points",
+                     f"Left out {len(_posting_lines)} pasted line(s) that describe the job, not your work: "
+                     + "; ".join(f"'{l[:70]}'" for l in _posting_lines[:3]), status="warning")
+        if custom_bullets:
+            _noted = _tm.update(user_username, _output_dir, lambda m: _tm.learn_from_notes(
+                m, custom_bullets, master=base_resume, company=company)) or {}
+            _memory = _tm.load(user_username, _output_dir)
+            if _noted.get("facts") or _noted.get("suggestions"):
+                send_log(4, "Learning", f"From your experience points: remembered {len(_noted.get('facts') or [])}, "
+                         f"{len(_noted.get('suggestions') or [])} waiting for your yes in HollaBuddy (brain icon).",
+                         status="success")
         _facts = _tm.facts_text(_memory)
         _confirmed = "\n".join(t.strip() for t in (custom_bullets, _facts) if t and t.strip())
         if _lessons or _facts:
@@ -6742,6 +6823,8 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                 target_keywords=target_keywords,
                 lessons=_lessons,
                 remembered_facts=_facts,
+                confirmed_results=_tm.results(_memory),
+                recurring_mistakes=[l for l, _, _ in _tm.recurring(_memory)],
             )
             _va = cleaned_resume.get("_voice_audit") or {}
             _aa = cleaned_resume.get("_ats_audit") or {}
@@ -7056,7 +7139,9 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
                 send_log(7, "Learning",
                          f"The writer's draft needed {len(_draft_findings)} fix(es) before delivery"
                          + (f" (your previous runs averaged {_prev_avg})" if _prev_avg is not None else "")
-                         + ". Saved what was fixed so the next draft avoids it.",
+                         + ". Saved what was fixed so the next draft avoids it."
+                         + (f" {_n_ask} question(s) only you can answer are waiting in HollaBuddy (brain icon)."
+                            if (_n_ask := len(_tm.questions(_memory, base_resume))) else ""),
                          data={"draft_issues": len(_draft_findings), "previous_avg": _prev_avg},
                          status="success")
 

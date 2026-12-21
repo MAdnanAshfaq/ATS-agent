@@ -12,6 +12,14 @@ module keeps, per user:
 - facts:    what the candidate confirmed in chat (a tool they used, a real result,
             work they led). Every later run treats these as evidence, like a run's
             experience notes, so a question is asked once, not on every job.
+            A fact can belong to one employer and one master bullet ("about"):
+            the planner then writes it into that very bullet.
+- suggestions: work the candidate typed for one job or added by hand in an editor.
+            It may be a duty pasted from a posting, so it is a fact only after
+            they confirm it with one click.
+- dismissed: questions and suggestions they said no to; never asked again.
+
+What no source gives (the result of a master bullet) is asked once (questions).
 
 The writer gets a short block built from it (writer_block): only the mistakes that
 keep coming back, each with a concrete fix. That replaces nothing: the gate, the
@@ -23,6 +31,7 @@ mode, <output_dir>/memory/tailoring.json in file mode.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -44,6 +53,9 @@ MIN_RUNS = 2           # a mistake becomes a lesson once it shows up in this man
 MAX_LESSONS = 5        # lessons given to the writer (more would be another wall of rules)
 MAX_EXAMPLES = 2       # real fixes kept per lesson
 MAX_FACTS = 40
+MAX_SUGGESTIONS = 12   # unconfirmed lines waiting for a yes or no
+MAX_QUESTIONS = 5      # result questions shown at a time
+MAX_DISMISSED = 200
 
 # What to do instead, per kind of mistake. Concrete and short: the writer's prompt
 # already has the full rules; these say which ones this candidate's drafts break.
@@ -113,7 +125,7 @@ def _now() -> str:
 
 
 def empty() -> dict:
-    return {"version": 1, "runs": [], "examples": {}, "facts": []}
+    return {"version": 1, "runs": [], "examples": {}, "facts": [], "suggestions": [], "dismissed": []}
 
 
 def _normalized(mem: Any) -> dict:
@@ -123,6 +135,9 @@ def _normalized(mem: Any) -> dict:
         out["examples"] = {k: [e for e in v if isinstance(e, dict)][-MAX_EXAMPLES:]
                            for k, v in (mem.get("examples") or {}).items() if k in LESSONS and isinstance(v, list)}
         out["facts"] = [f for f in mem.get("facts") or [] if isinstance(f, dict) and f.get("text")][-MAX_FACTS:]
+        out["suggestions"] = [s for s in mem.get("suggestions") or []
+                              if isinstance(s, dict) and s.get("text") and s.get("id")][-MAX_SUGGESTIONS:]
+        out["dismissed"] = [str(d) for d in mem.get("dismissed") or []][-MAX_DISMISSED:]
     return out
 
 
@@ -231,7 +246,7 @@ def load_for_run(username: str, output_dir: Optional[Path]) -> dict:
 _FACT_SPLIT = re.compile(r"[\n\r]+")
 
 
-def add_facts(mem: dict, text: str, source: str = "chat") -> list[str]:
+def add_facts(mem: dict, text: str, source: str = "chat", company: str = "", about: str = "") -> list[str]:
     """Remember what the candidate confirmed about their own work. Returns the new ones."""
     have = {f["text"].strip().lower() for f in mem["facts"]}
     added = []
@@ -239,7 +254,12 @@ def add_facts(mem: dict, text: str, source: str = "chat") -> list[str]:
         fact = re.sub(r"\s+", " ", line).strip(" .;-")
         if len(fact) < 8 or len(fact) > 300 or fact.lower() in have:
             continue
-        mem["facts"].append({"text": fact, "source": source, "at": _now()})
+        entry = {"text": fact, "source": source, "at": _now()}
+        if company:
+            entry["company"] = company[:80]
+        if about:
+            entry["about"] = about[:400]
+        mem["facts"].append(entry)
         have.add(fact.lower())
         added.append(fact)
     del mem["facts"][:-MAX_FACTS]
@@ -251,6 +271,149 @@ def forget_fact(mem: dict, index: int) -> bool:
         del mem["facts"][index]
         return True
     return False
+
+
+# ── What only the candidate can confirm ──────────────────────────────────────
+
+def _key(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9+#%]+", str(text or "").lower()))
+
+
+def _id(*parts: str) -> str:
+    return hashlib.sha1("|".join(_key(p) for p in parts).encode("utf-8")).hexdigest()[:12]
+
+
+# Sentences that describe the job, the employer or a requirement. Pasted into the
+# experience box they are not something the candidate did.
+_POSTING_LINE = re.compile(
+    r"^\W*(?:we(?:'re|\u2019re| are| offer| need| want| value| believe| seek| expect| provide)\b|our (?:team|company|client|mission|ideal|engineers|culture|customers)\b|you(?:'ll|\u2019ll|r)?\b|at least \d|minimum\b|must (?:have|be)\b|requires?\b|required\b|"
+    r"preferred\b|\d+\+? years\b|(?:strong|solid|proven|deep|hands[- ]on|working|extensive|excellent|good|advanced)\b"
+    r"[^.]{0,50}\b(?:experience|understanding|knowledge|skills?|background|proficiency|ability)\b|"
+    r"(?:experience|proficiency|familiarity|expertise) (?:with|in|using)\b|(?:knowledge|understanding) of\b|ability to\b|"
+    r"(?:bachelor|master)(?:'s|\u2019s|s)?\b[^.]{0,20}\bdegree\b)"
+    r"|\b(?:is (?:seeking|looking for|hiring)|we are (?:looking|seeking|building|hiring)|we(?:'re|\u2019re) (?:looking|seeking|hiring)|"
+    r"you will|you(?:'ll|\u2019ll)|you focus on|the ideal candidate|the successful candidate|equal opportunity|"
+    r"or (?:foreign )?equivalent (?:degree|experience))\b", re.I)
+_FIRST_PERSON = re.compile(r"^\W*(?:i|i've|i\u2019ve|my)\b", re.I)
+
+
+def is_posting_line(line: str) -> bool:
+    """True for a line about the job ("We are looking for", "At least 4 years of ...")."""
+    return bool(_POSTING_LINE.search(line or "")) and not _FIRST_PERSON.match(line or "")
+
+
+def split_experience_notes(text: str) -> tuple[str, list[str]]:
+    """The experience box without the lines that describe the job rather than the
+    candidate's work. Returns (usable text, lines left out)."""
+    keep, out = [], []
+    for line in str(text or "").splitlines():
+        (out if is_posting_line(line) else keep).append(line)
+    return "\n".join(keep).strip(), [l.strip() for l in out if l.strip()]
+
+
+def _master_units(master: Optional[dict], roles: Optional[int] = None) -> list[tuple[str, str]]:
+    """(employer, one piece of work) from the master resume."""
+    exp = [e for e in (master or {}).get("experience") or [] if isinstance(e, dict)][:roles]
+    return [(str(e.get("company") or ""), u) for e in exp for b in e.get("bullets") or [] for u in rr._master_units(str(b))]
+
+
+def suggest(mem: dict, lines: Iterable[str], *, master: Optional[dict] = None, source: str = "box", company: str = "") -> list[str]:
+    """Queue work the candidate typed for a yes or no. Lines the master already
+    shows, known facts and refused lines are skipped. Returns the new ones."""
+    own = [u for _, u in _master_units(master)]
+    known = {_key(f["text"]) for f in mem["facts"]} | {_key(s["text"]) for s in mem["suggestions"]}
+    added = []
+    for raw in lines or []:
+        text = re.sub(r"\s+", " ", str(raw or "")).strip(" .;-*\u2022\t")
+        sid = _id("suggestion", text)
+        if len(text.split()) < 4 or not 8 <= len(text) <= 300 or is_posting_line(text) \
+                or _key(text) in known or sid in mem["dismissed"]:
+            continue
+        master_nums = {rr._norm_number(t) for u in own for t in rr._numbers_in(u)}
+        new_number = any(rr._norm_number(t) not in master_nums for t in rr._numbers_in(text))
+        if own and rr.bullet_grounding(text, own) >= 0.6 and not new_number:
+            continue
+        mem["suggestions"].append({"id": sid, "text": text, "source": source, "for": (company or "")[:80], "at": _now()})
+        known.add(_key(text))
+        added.append(text)
+    del mem["suggestions"][:-MAX_SUGGESTIONS]
+    return added
+
+
+def learn_from_notes(mem: dict, text: str, *, master: Optional[dict] = None, company: str = "") -> dict:
+    """The experience box of one run: "I ..." sentences are the candidate's word and
+    are kept; anything else may be a pasted duty, so it waits for their yes."""
+    lines = [l.strip(" -*\u2022\t") for l in str(text or "").splitlines() if l.strip()]
+    mine = [l for l in lines if _FIRST_PERSON.match(l)]
+    return {"facts": add_facts(mem, "\n".join(mine), source="box") if mine else [],
+            "suggestions": suggest(mem, [l for l in lines if l not in mine], master=master, company=company)}
+
+
+def learn_from_edit(mem: dict, before: Optional[dict], after: Optional[dict], *, master: Optional[dict] = None,
+                    company: str = "") -> list[str]:
+    """Work the candidate wrote into a tailored resume by hand: bullets that say
+    something neither the resume before the edit nor the master said."""
+    def bullets(r):
+        return [str(b) for e in (r or {}).get("experience") or [] if isinstance(e, dict) for b in e.get("bullets") or []]
+    old = bullets(before)
+    if not old:
+        return []
+    old_keys = {_key(b) for b in old}
+    old_nums = {rr._norm_number(t) for b in old for t in rr._numbers_in(b)}
+    fresh = [b for b in bullets(after) if _key(b) not in old_keys
+             and (rr.bullet_grounding(b, old) < 0.6 or any(rr._norm_number(t) not in old_nums for t in rr._numbers_in(b)))]
+    return suggest(mem, fresh, master=master, source="edit", company=company)
+
+
+def questions(mem: dict, master: Optional[dict], limit: int = MAX_QUESTIONS) -> list[dict]:
+    """One question per piece of recent work whose result the master never states.
+    No draft can fix those lines without inventing something, so the candidate is
+    asked once and the answer is used in that bullet from then on."""
+    answered = {_key(f.get("about", "")) for f in mem.get("facts") or [] if f.get("about")}
+    out = []
+    for company, unit in _master_units(master, roles=2):
+        qid = _id("result", company, unit)
+        if rr.has_outcome(unit) or _key(unit) in answered or qid in (mem.get("dismissed") or []):
+            continue
+        out.append({"id": qid, "company": company, "about": unit,
+                    "ask": "What changed because of this work? (time saved, errors or cost cut, who used it)"})
+    return out[:limit]
+
+
+def answer(mem: dict, qid: str, text: str, master: Optional[dict]) -> Optional[str]:
+    """Store the answer to a question as a fact tied to its bullet."""
+    q = next((q for q in questions(mem, master, limit=1000) if q["id"] == qid), None)
+    if not q:
+        return None
+    added = add_facts(mem, re.sub(r"\s+", " ", str(text or "")), source="answer", company=q["company"], about=q["about"])
+    return added[0] if added else None
+
+
+def confirm(mem: dict, sid: str, company: str = "") -> Optional[str]:
+    """The candidate said a suggested line is true (at `company`)."""
+    s = next((s for s in mem["suggestions"] if s["id"] == sid), None)
+    if not s:
+        return None
+    mem["suggestions"].remove(s)
+    add_facts(mem, s["text"], source=s.get("source", "box"), company=company)
+    return s["text"]
+
+
+def dismiss(mem: dict, item_id: str) -> bool:
+    """Never ask this question / show this suggestion again."""
+    if not re.fullmatch(r"[0-9a-f]{12}", item_id or ""):
+        return False
+    mem["suggestions"] = [s for s in mem["suggestions"] if s["id"] != item_id]
+    if item_id not in mem["dismissed"]:
+        mem["dismissed"].append(item_id)
+        del mem["dismissed"][:-MAX_DISMISSED]
+    return True
+
+
+def results(mem: dict) -> list[dict]:
+    """Confirmed results tied to a master bullet, for the planner."""
+    return [{"company": f.get("company", ""), "about": f["about"], "text": f["text"]}
+            for f in mem.get("facts") or [] if f.get("about")]
 
 
 # ── Reading ──────────────────────────────────────────────────────────────────
@@ -281,7 +444,11 @@ def writer_block(mem: dict, limit: int = MAX_LESSONS) -> str:
 
 
 def facts_text(mem: dict) -> str:
-    return "\n".join(f["text"] for f in mem.get("facts") or [])
+    def line(f: dict) -> str:
+        where = f"At {f['company']}: " if f.get("company") else ""
+        about = f' (result of: "{f["about"]}")' if f.get("about") else ""
+        return where + f["text"] + about
+    return "\n".join(line(f) for f in mem.get("facts") or [])
 
 
 def draft_trend(mem: dict, window: int = WINDOW) -> Optional[float]:
@@ -308,9 +475,17 @@ def memory_as_text(mem: dict, saved_now: Optional[list[str]] = None) -> str:
     return "\n".join(parts) or "Nothing learned yet (no runs recorded)."
 
 
-def summary(mem: dict) -> dict:
-    """What the system remembers, for the UI / API."""
+def summary(mem: dict, master: Optional[dict] = None) -> dict:
+    """What the system remembers and what it still needs to be told, for the UI / API."""
+    exp = [e for e in (master or {}).get("experience") or [] if isinstance(e, dict)]
+    asks, waiting = questions(mem, master), list(mem.get("suggestions") or [])
     return {
+        "questions": asks,
+        "suggestions": waiting,
+        "pending": len(asks) + len(waiting),
+        "companies": [str(e.get("company") or "") for e in exp if e.get("company")],
+        "master": {"roles": len(exp), "bullets": sum(len(e.get("bullets") or []) for e in exp),
+                   "skills": len((master or {}).get("skills") or [])} if exp else None,
         "lessons": [{"id": l, "lesson": LESSONS[l], "seen_in": n, "of_runs": t,
                      "examples": (mem.get("examples") or {}).get(l) or []} for l, n, t in recurring(mem)],
         "facts": [{"index": i, **f} for i, f in enumerate(mem.get("facts") or [])],

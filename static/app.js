@@ -6996,6 +6996,7 @@ function toggleHollaBuddy(forceOpen, evt) {
     updateHollaBuddyJobContext();
     // Auto-check API health each time the drawer opens
     checkHollaBuddyApiHealth();
+    refreshHollaBuddyMemoryBadge();
   } else {
     drawer.classList.add("hidden");
     if (launcher) launcher.classList.remove("active");
@@ -7034,14 +7035,78 @@ async function loadHollaBuddyMemory() {
     body.replaceChildren(node("div", "hb-memory-empty", "Could not load what I remember right now."));
     return;
   }
+  setHollaBuddyMemoryBadge(data.pending);
   const parts = [];
+  // One row the candidate settles: a line of text, their input, a yes and a no.
+  const askRow = (title, meta, field, yes, no, send) => {
+    const li = node("li", "hb-memory-item");
+    const box = node("div", "hb-memory-text", title);
+    box.appendChild(node("span", "hb-memory-meta", meta));
+    const row = node("div", "hb-memory-ask");
+    const err = node("div", "hb-memory-error");
+    const go = async payload => {
+      row.querySelectorAll("button").forEach(b => { b.disabled = true; });
+      err.textContent = "";
+      try {
+        const res = await fetch("/api/tailoring-memory/answer", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        const out = await res.json();
+        if (!res.ok || !out.success) throw new Error(out.error || `HTTP ${res.status}`);
+        li.remove();   // the other rows keep whatever is typed in them
+        setHollaBuddyMemoryBadge(--data.pending);
+        if (payload.action !== "dismiss" && !body.querySelector(".hb-memory-ask input")) loadHollaBuddyMemory();
+      } catch (e) {
+        err.textContent = e.message || "Could not save that. Please try again.";
+        row.querySelectorAll("button").forEach(b => { b.disabled = false; });
+      }
+    };
+    const save = node("button", "primary", yes), drop = node("button", "", no);
+    save.type = drop.type = "button";
+    save.onclick = () => go(send(field.value));
+    drop.onclick = () => go({ id: send("").id, action: "dismiss" });
+    if (field.tagName === "INPUT") field.onkeydown = e => { if (e.key === "Enter") save.click(); };
+    row.append(field, save, drop, err);
+    box.appendChild(row);
+    li.appendChild(box);
+    return li;
+  };
+  if (data.questions && data.questions.length) {
+    parts.push(node("div", "hb-memory-section", "Only you can answer"));
+    parts.push(node("div", "hb-memory-empty",
+      "Your master resume never says what this work achieved, so every draft gets flagged for it. Answer once and it goes into that bullet on every resume."));
+    const list = node("ul", "hb-memory-list");
+    data.questions.forEach(q => {
+      const input = node("input");
+      input.type = "text";
+      input.maxLength = 300;
+      input.placeholder = q.ask;
+      input.setAttribute("aria-label", q.ask);
+      list.appendChild(askRow(q.about, q.company, input, "Save", "No result to add",
+        v => ({ id: q.id, action: "answer", text: v })));
+    });
+    parts.push(list);
+  }
+  if (data.suggestions && data.suggestions.length) {
+    parts.push(node("div", "hb-memory-section", "Is this your own work?"));
+    const list = node("ul", "hb-memory-list");
+    data.suggestions.forEach(s => {
+      const pick = node("select");
+      pick.setAttribute("aria-label", "Where you did this");
+      (data.companies || []).forEach(c => { const o = node("option", "", c); o.value = c; pick.appendChild(o); });
+      const from = s.source === "edit" ? "You added this by hand" : "You typed this as an experience point";
+      list.appendChild(askRow(s.text, from + (s.for ? ` for ${s.for}` : "") + ". Where did you do it?", pick,
+        "Yes, always use it", "No", v => ({ id: s.id, action: "confirm", company: v })));
+    });
+    parts.push(list);
+  }
   parts.push(node("div", "hb-memory-section", "Facts you told me"));
   if (data.facts && data.facts.length) {
     const list = node("ul", "hb-memory-list");
     data.facts.forEach(f => {
       const li = node("li", "hb-memory-item");
       const text = node("span", "hb-memory-text", f.text);
-      text.appendChild(node("span", "hb-memory-meta", "Used as evidence in every new resume"));
+      text.appendChild(node("span", "hb-memory-meta", 
+        (f.company ? `${f.company}. ` : "") + (f.about ? `Result of: ${f.about}` : "Used as evidence in every new resume")));
       const btn = node("button", "hb-memory-forget");
       btn.type = "button";
       btn.title = "Forget this";
@@ -7062,7 +7127,8 @@ async function loadHollaBuddyMemory() {
       const li = node("li", "hb-memory-item");
       const text = node("span", "hb-memory-text", l.lesson);
       text.appendChild(node("span", "hb-memory-meta",
-        `Seen in ${l.seen_in} of the last ${l.of_runs} runs. The writer is now told to avoid it.`));
+        `Seen in ${l.seen_in} of the last ${l.of_runs} runs. ` + (l.id === "impact" && (data.questions || []).length
+          ? "The writer cannot invent results: your answers above fix this." : "The writer is told to avoid it.")));
       li.appendChild(text);
       list.appendChild(li);
     });
@@ -7075,7 +7141,26 @@ async function loadHollaBuddyMemory() {
     parts.push(node("div", "hb-memory-empty",
       `Recent drafts needed about ${data.draft_issues_avg} fix(es) each before delivery.`));
   }
+  if (data.master) {
+    parts.push(node("div", "hb-memory-empty",
+      `From your master resume I also know ${data.master.roles} role(s), ${data.master.bullets} bullet(s) and ${data.master.skills} skill(s).`));
+  }
   body.replaceChildren(...parts);
+}
+
+/** How many questions wait for the candidate, on the brain icon. */
+function setHollaBuddyMemoryBadge(n) {
+  const badge = document.getElementById("hb-memory-badge");
+  if (!badge) return;
+  badge.textContent = n > 0 ? String(n) : "";
+  badge.classList.toggle("hidden", !(n > 0));
+}
+
+async function refreshHollaBuddyMemoryBadge() {
+  try {
+    const res = await fetch("/api/tailoring-memory");
+    if (res.ok) setHollaBuddyMemoryBadge((await res.json()).pending);
+  } catch (e) { /* the panel itself reports load errors */ }
 }
 
 async function forgetHollaBuddyFact(index, text) {

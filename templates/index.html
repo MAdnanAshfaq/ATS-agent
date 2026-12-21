@@ -21,7 +21,7 @@
   <script src="/static/theme.js"></script>
 
   <!-- Custom Styles -->
-  <link rel="stylesheet" href="/static/style.css?v=17">
+  <link rel="stylesheet" href="/static/style.css?v=18">
   <link rel="stylesheet" href="/static/outreach.css?v=7">
 
   <script>
@@ -690,7 +690,7 @@
           </div>
           <div class="matrix-custom-bullets-body" id="custom-bullets-body">
             <p style="font-size:12.5px; color:var(--t2); margin:6px 0 10px 0;">
-              Paste specific job duties, complex tasks, or project accomplishments you want naturally written into your work experience bullets:
+              Write work you really did, one point per line, and it is written into your bullets. HollaBuddy then asks once if it may use it for every job. Lines that describe the job itself ("We are looking for...") are left out:
             </p>
             <textarea id="matrix-custom-bullets-input" class="matrix-custom-bullets-textarea" rows="3" placeholder="e.g.
 • Spearhead core feature development and optimize system throughput and response times
@@ -2724,7 +2724,7 @@
           <i class="fa-solid fa-signal" id="hollabuddy-health-icon"></i>
         </button>
         <button type="button" class="btn-icon-subtle" id="hollabuddy-memory-btn" onclick="toggleHollaBuddyMemory()" title="What HollaBuddy remembers about you">
-          <i class="fa-solid fa-brain"></i>
+          <i class="fa-solid fa-brain"></i><span class="hb-memory-badge hidden" id="hb-memory-badge"></span>
         </button>
         <button type="button" class="btn-icon-subtle" onclick="clearHollaBuddyChat()" title="Clear Chat History">
           <i class="fa-solid fa-rotate-left"></i>
@@ -2882,7 +2882,7 @@
   <script type="module" src="/static/antigravity/MainParticlesComponent.js"></script>
 
   <!-- JavaScript Application Bundle -->
-  <script src="/static/app.js?v=21"></script>
+  <script src="/static/app.js?v=22"></script>
   <script src="/static/outreach.js?v=7"></script>
 </body>
 </html>
