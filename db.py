@@ -67,7 +67,7 @@ def get_pool():
         # TCP keepalive prevents NAT routers and NeonDB from dropping idle SSL connections silently
         _pool = pg_pool.ThreadedConnectionPool(
             minconn=0,
-            maxconn=10,
+            maxconn=20,  # request threads (gunicorn.conf.py) plus background runs
             dsn=db_url,
             keepalives=1,
             keepalives_idle=30,

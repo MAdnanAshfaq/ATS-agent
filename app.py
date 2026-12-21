@@ -258,6 +258,17 @@ def add_no_cache_headers(response):
 
 
 @app.after_request
+def cache_static_files(response):
+    """Let the browser keep static files, so a reload is a few requests instead of dozens."""
+    if response.status_code in (200, 304):
+        if request.endpoint == "serve_astro" or (request.endpoint == "static" and request.args.get("v")):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"   # the URL changes with the content
+        elif request.endpoint in ("static", "serve_antigravity_assets"):
+            response.headers["Cache-Control"] = "public, max-age=600"
+    return response
+
+
+@app.after_request
 def gzip_large_json(response):
     """Gzip big JSON payloads (e.g. /api/history is ~1.6 MB for 96 applications;
     gzip brings that down several-fold). Streams and files are left alone."""
@@ -305,11 +316,16 @@ def _reset_thread_credentials():
     clear_thread_user_settings()
 
 
+_NO_USER_ENDPOINTS = {"static", "serve_astro", "serve_antigravity_assets", "livez", "favicon", "favicon_svg"}
+
+
 @app.before_request
 def sync_user_environment():
     """Restore the user's disk files and scope their credentials to this request's
     thread. Credentials never go into os.environ, which every user shares."""
     _reset_thread_credentials()
+    if request.endpoint in _NO_USER_ENDPOINTS:
+        return      # these never look at the user: skip the database trips
     if current_user and current_user.is_authenticated:
         try:
             if hasattr(current_user, "ensure_disk_files"):
@@ -618,6 +634,13 @@ def logout():
     logout_user()
     flash("You've been signed out.", "success")
     return redirect(url_for("login_page"))
+
+
+@app.route("/livez")
+def livez():
+    """Render's health check: is the server answering? No database, so a slow or
+    sleeping database cannot get a working server restarted."""
+    return "ok", 200, {"Cache-Control": "no-store"}
 
 
 @app.route("/healthz")
@@ -7126,17 +7149,24 @@ def api_console_logs():
     })
 
 
+_MAX_CONSOLE_STREAMS = 6
+
+
 @app.route("/api/console/stream")
 @login_required
 def api_console_stream():
-    """Server-Sent Events endpoint streaming live console stdout/stderr lines."""
+    """Server-Sent Events endpoint streaming live console stdout/stderr lines.
+    Each open stream holds a server thread, so only a few may be open at once."""
+    if len(GLOBAL_CONSOLE_BUFFER.subscribers) >= _MAX_CONSOLE_STREAMS:
+        return jsonify({"error": "Too many live consoles are open."}), 503
+
     def console_event_stream():
         q = GLOBAL_CONSOLE_BUFFER.subscribe()
         try:
             yield f"data: {json.dumps({'type': 'init', 'timestamp': datetime.now().strftime('%H:%M:%S')})}\n\n"
             while True:
                 try:
-                    entry = q.get(timeout=15)
+                    entry = q.get(timeout=5)     # a closed tab is only noticed at the next write
                     yield f"data: {json.dumps({'type': 'log', **entry})}\n\n"
                 except queue.Empty:
                     # Keepalive ping to prevent proxy/browser SSE drop

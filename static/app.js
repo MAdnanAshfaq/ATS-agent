@@ -3454,7 +3454,6 @@ async function analyzeJobKeywords(opts = {}) {
   clearAnalyzeConsole();
   setAnalyzeConsoleState("running", "Analyzing job posting...");
   toggleAnalyzeConsole(true); // Auto-open drawer so user sees what backend is doing!
-  initConsoleStream(); // Ensure live SSE stream is active
 
   const targetLabel = isDirectText ? `Direct Job Description (${(directJdText || url).length} chars)` : url;
   appendAnalyzeConsoleLine(`🚀 Target: ${targetLabel}`, "analyze");
@@ -8934,6 +8933,8 @@ function toggleAnalyzeConsole(forceState) {
 }
 
 function setAnalyzeConsoleState(status, message) {
+  analyzeConsoleRunning = status === "running";
+  syncConsoleStream();
   const btn = document.getElementById("analyze-console-toggle-btn");
   const badge = document.getElementById("analyze-status-badge");
   const hint = document.getElementById("analyze-btn-hint");
@@ -9021,7 +9022,6 @@ let consoleEventSource = null;
 let consoleLogsBuffer = [];
 let consoleCurrentFilter = "all";
 let consoleSearchQuery = "";
-let consoleHasFetchedInitial = false;
 
 function toggleUniversalConsole(forceState, evt) {
   if (evt && typeof evt.stopPropagation === "function") {
@@ -9045,11 +9045,8 @@ function toggleUniversalConsole(forceState, evt) {
     if (launcher) launcher.classList.add("active");
     if (headerBtn) headerBtn.classList.add("active");
 
-    if (!consoleHasFetchedInitial) {
-      fetchRecentConsoleLogs();
-      consoleHasFetchedInitial = true;
-    }
-    initConsoleStream();
+    fetchRecentConsoleLogs(); // catches up on what was logged while the stream was closed
+    syncConsoleStream();
 
     setTimeout(() => {
       const searchInput = document.getElementById("console-search-input");
@@ -9060,6 +9057,7 @@ function toggleUniversalConsole(forceState, evt) {
     if (backdrop) backdrop.classList.add("hidden");
     if (launcher) launcher.classList.remove("active");
     if (headerBtn) headerBtn.classList.remove("active");
+    syncConsoleStream();
   }
 }
 
@@ -9097,6 +9095,23 @@ async function fetchRecentConsoleLogs() {
     console.warn("Failed to fetch initial console logs", err);
   }
 }
+
+// An open stream holds one of the server's few threads: only keep it while someone
+// is looking at the console or an analysis is running.
+let analyzeConsoleRunning = false;
+function syncConsoleStream() {
+  if (!document.hidden && (universalConsoleOpen || analyzeConsoleRunning)) {
+    initConsoleStream();
+  } else if (consoleEventSource) {
+    consoleEventSource.close();
+    consoleEventSource = null;
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && universalConsoleOpen) fetchRecentConsoleLogs();
+  syncConsoleStream();
+});
+window.addEventListener("pagehide", () => consoleEventSource?.close());
 
 function initConsoleStream() {
   if (consoleEventSource && consoleEventSource.readyState !== EventSource.CLOSED) {
@@ -9332,12 +9347,10 @@ function checkUrlAutoFill() {
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => {
-    setTimeout(initConsoleStream, 1500);
     setTimeout(checkUrlAutoFill, 300);
     initInteractiveHollaBuddy();
   });
 } else {
-  setTimeout(initConsoleStream, 1500);
   setTimeout(checkUrlAutoFill, 300);
   initInteractiveHollaBuddy();
 }
