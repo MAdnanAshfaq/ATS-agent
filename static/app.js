@@ -1102,6 +1102,8 @@ async function startGeneration(opts = {}) {
         custom_company: customCompany || undefined,
         custom_role: customRole || undefined,
         custom_keywords: customKeywordsRaw || undefined,
+        // True when the list is the ticked chips: unticked skills must stay out.
+        keywords_reviewed: !!customKeywordsRaw && customKeywordsRaw === window.reviewedKeywords,
         custom_bullets: customBulletsRaw || undefined,
         engine_mode: engineMode,
         no_simplify: noSimplify,
@@ -4449,6 +4451,7 @@ function generateWithSelectedKeywords() {
     kwList = analyzedMissingKeywords;
   }
   const kwString = kwList.join(", ");
+  window.reviewedKeywords = kwString;
   const customKwInput = document.getElementById("custom-keywords-input");
   if (customKwInput && kwString) customKwInput.value = kwString;
 

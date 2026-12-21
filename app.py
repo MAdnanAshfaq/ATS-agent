@@ -6315,7 +6315,8 @@ def run_agent():
     thread = threading.Thread(
         target=_execute_agent_pipeline,
         args=(run_id, url, custom_keywords, no_simplify, passes, custom_output, msg_queue, score_before, custom_bullets, engine_mode, custom_company, custom_role, direct_jd_text),
-        kwargs={"user_resume_path": user_resume_path, "user_output_dir": user_output_dir, "user_settings": user_settings, "user_username": user_username, "target_ats": target_ats},
+        kwargs={"user_resume_path": user_resume_path, "user_output_dir": user_output_dir, "user_settings": user_settings, "user_username": user_username, "target_ats": target_ats,
+                "keywords_reviewed": bool(data.get("keywords_reviewed"))},
         daemon=True,
     )
     thread.start()
@@ -6323,7 +6324,7 @@ def run_agent():
     return jsonify({"run_id": run_id, "status": "started"})
 
 
-def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passes, custom_output, msg_queue, analyze_score_before=None, custom_bullets="", engine_mode="danis_engine", custom_company="", custom_role="", direct_jd_text="", user_resume_path=None, user_output_dir=None, user_settings=None, user_username="", target_ats=""):
+def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passes, custom_output, msg_queue, analyze_score_before=None, custom_bullets="", engine_mode="danis_engine", custom_company="", custom_role="", direct_jd_text="", user_resume_path=None, user_output_dir=None, user_settings=None, user_username="", target_ats="", keywords_reviewed=False):
     """Execute pipeline in thread and push step logs to SSE queue."""
     # analyze_score_before: real score from Analyze step (Gemini/Simplify) — authoritative before score
 
@@ -6577,14 +6578,21 @@ def _execute_agent_pipeline(run_id, url, custom_keywords_str, no_simplify, passe
         # Parse user-provided custom missing keywords if present
         user_keywords = []
         if custom_keywords_str:
-            from rewriter import sanitize_keywords_list
-            user_keywords = sanitize_keywords_list(custom_keywords_str)
+            from llm_matcher import keywords_for_run
+            _analysis = cached_analysis if (cached_analysis and (cached_analysis.get("matching_keywords") or cached_analysis.get("missing_keywords"))) else None
+            if _analysis is None and jd_text and len(jd_text) >= 50:
+                # Never analyzed (or the server restarted since): read the job now, so
+                # the skills the master already shows are known. The stored keyword
+                # list for this job is reused, so this rarely costs an AI call.
+                _have, _lack = _analyze_keyword_sets()
+                _analysis = {"matching_keywords": _have, "missing_keywords": _lack}
+            matching_keywords, missing_keywords = keywords_for_run(custom_keywords_str, _analysis, base_resume, keywords_reviewed)
+            user_keywords = matching_keywords + missing_keywords
 
         if user_keywords:
-            missing_keywords = user_keywords
             send_log(3, "Keyword Extraction",
-                     f"Using {len(user_keywords)} user-specified missing keywords from Simplify: {user_keywords}",
-                     data={"missing_keywords": user_keywords, "source": "user_provided"},
+                     f"{len(matching_keywords)} job skills already in your master resume, {len(missing_keywords)} to add: {missing_keywords}",
+                     data={"missing_keywords": missing_keywords, "matching_keywords": matching_keywords, "source": "user_provided"},
                      status="success")
         elif cached_analysis and cached_analysis.get("missing_keywords"):
             # Instant memory reuse from Analyze step

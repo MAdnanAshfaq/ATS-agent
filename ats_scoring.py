@@ -42,6 +42,33 @@ _ALIAS_GROUPS = [
     ["infrastructure as code", "iac"],
     ["user interface", "ui"],
     ["object-oriented programming", "oop"],
+    ["azure data factory", "adf"],
+    ["azure data lake storage", "azure data lake", "adls", "adls gen2"],
+    ["change data capture", "cdc"],
+    ["master data management", "mdm"],
+    ["role-based access control", "rbac"],
+    ["business intelligence", "bi"],
+    ["power bi", "powerbi"],
+    ["bigquery", "big query", "google bigquery"],
+    ["redshift", "amazon redshift"],
+    ["s3", "amazon s3", "aws s3"],
+    ["aws lambda", "lambda"],
+    ["aws glue", "glue"],
+    ["synapse", "azure synapse", "azure synapse analytics"],
+    ["sql server", "microsoft sql server", "ms sql", "ms sql server"],
+    ["t-sql", "tsql", "transact-sql"],
+    ["excel", "microsoft excel"],
+    ["purview", "microsoft purview"],
+    ["data modeling", "data modelling"],
+    ["dimensional modeling", "dimensional modelling"],
+    ["user acceptance testing", "uat"],
+    ["test-driven development", "tdd"],
+    ["retrieval-augmented generation", "rag"],
+    ["generative ai", "genai"],
+    ["electronic health records", "electronic health record", "ehr"],
+    ["registered nurse", "rn"],
+    ["search engine optimization", "seo"],
+    ["customer relationship management", "crm"],
 ]
 _ALIAS_INDEX: Dict[str, List[str]] = {}
 for _group in _ALIAS_GROUPS:
@@ -100,6 +127,10 @@ def keyword_present(keyword: str, text: str, allow_aliases: bool = False) -> boo
             ap = _keyword_pattern(alias)
             if ap is not None and ap.search(norm):
                 return True
+        # "ETL/ELT" is shown by a resume that names both ETL and ELT.
+        parts = [p.strip() for p in str(keyword).split("/")]
+        if len(parts) > 1 and all(len(p) > 1 for p in parts) and all(keyword_present(p, text) for p in parts):
+            return True
     return False
 
 

@@ -187,6 +187,44 @@ def _keyword_result(keywords: list, jd_text: str, base_resume: dict, company: st
     return out
 
 
+def split_against_master(keywords: list, base_resume: dict) -> tuple:
+    """(matching, missing): job keywords the master resume already shows in the
+    posting's own spelling, and those still to add."""
+    from ats_scoring import resume_json_text
+    text = resume_json_text({k: v for k, v in (base_resume or {}).items() if not str(k).startswith("_")})
+    matching = [k for k in keywords if is_keyword_in_resume(k, text, [])]
+    return matching, [k for k in keywords if k not in matching]
+
+
+def keywords_for_run(custom_keywords: str, analysis: dict, base_resume: dict, reviewed: bool = True) -> tuple:
+    """(matching, missing) when the user picked keywords before generating.
+
+    The Analyze screen sends only the ticked "missing" chips. Those alone used to
+    become the job's whole keyword list, so every job skill the master resume
+    already has was forgotten: not scored, not protected while rewriting. The
+    skills found in the master come back from the analysis. A chip the user
+    unticked stays out, and a chip is kept exactly as the posting spells it.
+
+    reviewed=False: the keywords were typed (or given to HollaBuddy) without going
+    through the chips, so they are added to the job's own list, not instead of it."""
+    from rewriter import sanitize_keywords_list
+    analysis = analysis or {}
+    found = [str(k).strip() for k in analysis.get("matching_keywords") or [] if str(k).strip()]
+    listed = {str(k).strip().lower(): str(k).strip() for k in found + list(analysis.get("missing_keywords") or [])}
+    picked, typed = [], []
+    for part in re.split(r"[,;\r\n]+", custom_keywords or ""):
+        part = part.strip()
+        if part:
+            (picked if part.lower() in listed else typed).append(listed.get(part.lower(), part))
+    # Free text the user typed or pasted still needs the clean-up; a lone "R" or "C" does not survive it.
+    picked += [t for t in typed if t in ("R", "C")]
+    picked += sanitize_keywords_list(", ".join(t for t in typed if t not in ("R", "C")))
+    if not reviewed:
+        found += [str(k).strip() for k in analysis.get("missing_keywords") or [] if str(k).strip()]
+    every = list({k.lower(): k for k in reversed(found + picked)}.values())[::-1]
+    return split_against_master(every, base_resume)
+
+
 def extract_keyword_contexts_from_jd(keywords: list, jd_text: str) -> dict:
     """
     Deterministically scan the Job Description and extract the exact sentence
@@ -283,7 +321,9 @@ def _local_matcher_fallback(jd_text: str, base_resume: dict, company: str = "") 
         "summary_match": False,
         "score_source": "keyword_coverage",
     }
-    res.update(_keyword_result(final_matching + final_missing, jd_text, base_resume, company))
+    import jd_skills
+    res.update(_keyword_result(final_matching + final_missing + jd_skills.harvest(jd_text, company),
+                               jd_text, base_resume, company))
     res["missing_keyword_contexts"] = extract_keyword_contexts_from_jd(res["missing_keywords"], jd_text)
     return res
 
@@ -292,7 +332,7 @@ def _local_matcher_fallback(jd_text: str, base_resume: dict, company: str = "") 
 # Gemini picks a slightly different keyword set each time it reads the same JD,
 # which made the "before" score move between checks. The list is extracted once
 # per job, stored, and every later check scores against that same list.
-KEYWORD_LIST_VERSION = 2   # 2: keyword lists include the role's competencies, not only tools
+KEYWORD_LIST_VERSION = 3   # 2: competencies included; 3: lists stored before the section reader was fixed lost most skills
 _JD_CACHE_MEM: dict = {}
 _RESULT_CACHE_MEM: dict = {}
 _JD_CACHE_FILE = os.environ.get("ATS_JD_CACHE_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "jd_keyword_cache.json")

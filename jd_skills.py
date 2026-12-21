@@ -142,12 +142,19 @@ _LIST_CONTEXT = re.compile(r"[,(/]|\b(?:or|and|in|with|using|like|such as|includ
 
 # ── Job content: where requirements are, and where they are not ──────────────
 _JOB_START = re.compile(
-    r"^\s*(?:key\s+|core\s+|primary\s+|essential\s+)?(?:responsibilities|requirements|qualifications|duties|"
-    r"what you(?:'ll|’ll| will)? \w+|what we(?:'re| are) looking for|who you are|you will|you have|"
-    r"skills|required|preferred|nice[- ]to[- ]haves?|must[- ]haves?|about (?:the|this) (?:role|job|position)|"
-    r"the role|your role|in this role|job description|experience|minimum qualifications|basic qualifications|"
-    r"technical skills|tech stack|our stack|description$|the opportunity|the impact you will have|"
+    r"^\s*(?:(?:key|core|primary|essential|minimum|basic|job|position|role|technical|professional|additional|general|"
+    r"desired|highly desired|preferred|required|ideal|your|main|other)\s+){0,3}"
+    r"(?:responsibilities|requirements|qualifications|duties|functions|competencies|"
+    r"what you(?:'ll| will)? \w+|what we(?:'re| are) looking for|what (?:the|this) (?:role|job)|who you are|you will|you have|"
+    r"skills|required|preferred|nice[- ]to[- ]haves?|must[- ]haves?|about (?:the|this|your) (?:role|job|position)|"
+    r"the role|your role|in this role|job description|job summary|experience|candidate|background|"
+    r"tech stack|our stack|description$|the opportunity|the impact you will have|day[- ]to[- ]day|"
     r"knowledge,? skills,? and abilities)\b", re.I)
+# "Experience working in Agile environments" is a requirement, not a heading.
+# Read as one, it used to throw away every requirement written above it.
+_NOT_HEADING = re.compile(
+    r"^\s*(?:\w+\s+){0,2}(?:experience|skills|background|qualifications|knowledge)\s+"
+    r"(?!and\b|or\b|required|requirements?|qualifications?|preferred|needed|level|summary|you\b)[a-z]", re.I)
 # A sentence about what the company itself builds or sells ("our teams have built
 # platforms such as SchoolTool"): its product names are not the candidate's skills.
 _COMPANY_SENTENCE = re.compile(
@@ -157,51 +164,104 @@ _STOP_SECTION = re.compile(
     r"^\s*(?:compensation|salary|pay (?:range|transparency)|benefits|perks|what we offer|equal (?:employment )?"
     r"opportunity|eeo\b|accommodations?|privacy|disclaimer|legal|application limit|us applicants|data privacy|"
     r"about (?:us|the company|our company)|who we are|our (?:values|mission|story)|why (?:join|work)|life at)\b", re.I)
+# Everything after this is not the job: other postings, or the application form.
+_TAIL = re.compile(
+    r"^\s*(?:(?:similar|related|recommended|other|more) (?:jobs|roles|openings|positions)(?: at .{1,40}| like this| for you)?|"
+    r"apply for this (?:job|position|role)|submit (?:your |an )?application|create a job alert|"
+    r"(?:legal |preferred )?first name|.{0,4}indicates a required field)\s*[*:]?\s*$", re.I)
+# A line that asks something of the candidate, wherever in the posting it stands:
+# a requirement ("Strong SQL and Python") or a duty ("Build and maintain ...").
+_ASK = re.compile(
+    r"^\s*(?:build|design|develop|own|lead|write|maintain|create|manage|implement|analy[sz]e|architect|optimi[sz]e|"
+    r"integrate|migrate|monitor|translate|enforce|validate|extend|support|automate|deploy|deliver|collaborate|partner|"
+    r"work (?:with|closely)|conduct|perform|prepare|provide|ensure|establish|define|document|mentor|troubleshoot|test|"
+    r"assist|coordinate|review|administer|assess|plan|oversee|drive|contribute|configure|model|handle|operate|"
+    r"strong|solid|advanced|deep|proven|expert|demonstrated|proficient|familiar|excellent|working)(?:s|es)?\b|"
+    r"\bexperience[d]? (?:with|in|using|building|working|developing|designing|managing|ingesting|leading)\b|"
+    r"\b(?:proficien\w+|expertise|hands-on|familiar(?:ity)? with|knowledge of|understanding of|skilled in|"
+    r"certified in|grounding in|fluen(?:t|cy) in|you(?:'ll| will)|responsible for|ability to|must have|"
+    r"tools used|\d+\+? (?:to \d+ )?years)\b", re.I)
 
 
-_MARKUP = re.compile(r"^[#*\-•\s>]+|[*_]{2,}")
-_DEGREE_LINE = re.compile(r"\b(?:bachelor'?s?|master'?s?|ph\.?d|degree|b\.?s\.?|m\.?s\.?|b\.?a\.?|mba)\b.{0,40}"
-                          r"\b(?:in|of)\b", re.I)
+_MARKUP = re.compile(r"^[#*\-•·●▪\s>]+|[*_]{2,}")
+_DEGREE_LINE = re.compile(
+    r"\b(?:bachelor'?s?|master'?s|ph\.?d|degree|mba)\b.{0,40}\b(?:in|of)\b|"
+    r"\b(?:b\.?s\.?|m\.?s\.?|b\.?a\.?)(?:\s*/\s*\w+)?\s+(?:degree\s+)?in\b", re.I)
+_AFTER_DEGREE = re.compile(
+    r"\b(?:\d+\+? (?:or more )?years|experience (?:with|in|using|building)|proficien\w+|knowledge of|"
+    r"hands-on|expertise in|skills in)\b", re.I)
 _BOILER_SENTENCE = re.compile(
-    r"equal (?:employment )?opportunity|discriminat|reasonable accommodation|salary|base pay|compensation|"
-    r"401\(?k\)?|benefits|pay transparency|protected veteran|background check|e-verify|privacy notice|"
-    r"arbitration|sponsorship|visa", re.I)
+    r"equal (?:employment )?opportunity|reasonable accommodation|401\(?k\)?|pay transparency|"
+    r"protected veteran|background check|e-verify|privacy notice|\barbitration\b", re.I)
+# Words that are also ordinary job vocabulary ("model claims and benefits data"):
+# they mark boilerplate only on a line that asks nothing of the candidate.
+_SOFT_BOILER = re.compile(r"\bdiscriminat|\bsalary\b|\bbase pay\b|\bcompensation\b|\bbenefits\b|\bsponsorship\b|\bvisa\b", re.I)
 
 
 def _lines(jd_text: str) -> list[str]:
     """Posting lines without markdown. A posting scraped as one long line is cut
-    into sentences, so a salary sentence does not take the whole posting with it."""
-    raw = [l for l in (jd_text or "").splitlines() if l.strip()]
+    into sentences and bullets, so a salary sentence does not take the whole
+    posting with it."""
+    text = (jd_text or "").replace("’", "'").replace("\u00a0", " ")
+    raw = [l for l in text.splitlines() if l.strip()]
+    raw = [s for l in raw for s in (re.split(r"\s+(?=#{1,4}\s)|\s+(?=[-*•]{1,2}\s+\S)", l) if len(l) > 300 else [l])]
     raw = [s for l in raw for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", l)]
     return [_MARKUP.sub("", l).strip() for l in raw if _MARKUP.sub("", l).strip()]
 
 
+def _is_heading(line: str) -> bool:
+    l = line.strip()
+    return len(l) <= 80 and len(l.split()) <= 9 and not l.endswith((".", ",", ";"))
+
+
+def _is_job_heading(line: str) -> bool:
+    return bool(_is_heading(line) and _JOB_START.search(line) and not _NOT_HEADING.search(line))
+
+
 def job_content(jd_text: str, company: str = "") -> str:
     """The requirement and responsibility text of a posting. The company intro
-    before the first job heading, benefits / legal sections, and degree lines are
-    dropped: tools a company merely uses ("we trade crypto", "our product
-    ClearTrack") are not skills asked of the candidate. Without any job heading
-    the whole posting (minus boilerplate) is used."""
+    before the first job heading, benefits / legal sections, other postings and
+    the application form are dropped: tools a company merely uses ("we trade
+    crypto") are not skills asked of the candidate.
+
+    Headings only decide the lines that ask nothing. A line that is itself a
+    requirement or duty is kept wherever it stands, because many postings use
+    headings no list can foresee."""
     lines = _lines(jd_text)
-    has_heading = any(len(l) <= 80 and _JOB_START.search(l) for l in lines)
-    out, on = [], not has_heading
+    for i, l in enumerate(lines):
+        if i >= 8 and _TAIL.search(l):
+            lines = lines[:i]
+            break
+    first = next((i for i, l in enumerate(lines) if _is_job_heading(l)), None)
+    # Requirements above the first known heading mean it is not a company intro.
+    on = first is None or sum(1 for l in lines[:first] if _ASK.search(l)) >= 3
+    out = []
     for line in lines:
-        short = len(line) <= 80
-        if short and _STOP_SECTION.search(line):
-            on = False
+        if _is_heading(line) and _STOP_SECTION.search(line):
+            # "Salary range: $85,000-90,000" is one fact, not the start of a section.
+            on = on and bool(re.search(r"\d", line))
             continue
-        if short and _JOB_START.search(line):
+        if _is_job_heading(line):
             on = True
-        if not on or _BOILER_SENTENCE.search(line) or _DEGREE_LINE.search(line):
+        ask = bool(_ASK.search(line))
+        if not (on or ask) or _BOILER_SENTENCE.search(line) or (_SOFT_BOILER.search(line) and not ask):
             continue
+        deg = _DEGREE_LINE.search(line)
+        if deg:
+            # "Bachelor's in Computer Science and 5+ years with Python": keep the second half.
+            rest = _AFTER_DEGREE.search(line, deg.end())
+            if not rest:
+                continue
+            line = line[rest.start():]
         # Drop only the company's own sentences inside a line, keep the rest of it.
-        kept = [s for s in re.split(r"(?<=[.!?])\s+", line) if not _COMPANY_SENTENCE.search(s)]
+        kept = [s for s in re.split(r"(?<=[.!?])\s+", line) if ask or not _COMPANY_SENTENCE.search(s)]
         if kept:
             out.append(" ".join(kept))
     text = "\n".join(out) if out else "\n".join(l for l in lines if not _BOILER_SENTENCE.search(l))
     name = (company or "").strip()
-    if len(name) > 2 and not name.lower().startswith("http"):
-        text = re.sub(re.escape(name), " ", text, flags=re.I)
+    # "Snowflake" the employer is removed; a scraped placeholder ("Data", "Remote") is not a name.
+    if len(name) > 2 and not name.lower().startswith("http") and name.lower() not in _VOCAB_LOWER:
+        text = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", " ", text, flags=re.I)
     return text
 
 
@@ -210,11 +270,11 @@ def _term_pattern(term: str) -> re.Pattern:
     parts = []
     for ch in term.lower():
         if ch.isspace():
-            parts.append(r"[\s\-]+")
+            parts.append(r"(?:[ \t]+|-)")   # one line only: "Spark" / "SQL" on two lines are two skills
         elif ch == "-":
-            parts.append(r"[\s\-]?")
+            parts.append(r"[ \t\-]?")
         elif ch == "/":
-            parts.append(r"\s*/\s*")
+            parts.append(r"[ \t]*/[ \t]*")
         else:
             parts.append(re.escape(ch))
     body = "".join(parts)
@@ -237,8 +297,22 @@ def _pat(term: str) -> re.Pattern:
     return p
 
 
+# Names that are also everyday words: "REST" is not "the rest of the team",
+# "Excel" is not "excel in a fast-paced team". Only the written name counts.
+_CASED = {"rest": "REST", "r": "R", "c": "C", "go": "Go", "excel": "Excel", "mode": "Mode", "hex": "Hex",
+          "sigma": "Sigma", "chef": "Chef", "puppet": "Puppet", "spring": "Spring", "stitch": "Stitch",
+          "soda": "Soda", "beam": "Beam", "glue": "Glue", "fabric": "Fabric", "epic": "Epic", "react": "React",
+          "notion": "Notion", "helm": "Helm", "rust": "Rust", "swift": "Swift", "looker": "Looker", "domo": "Domo"}
+
+
 def _spans(term: str, text: str) -> list[tuple[int, int]]:
-    return [(m.start(), m.end()) for m in _pat(term).finditer(text)]
+    spans = [(m.start(), m.end()) for m in _pat(term).finditer(text)]
+    name = _CASED.get(term.lower())
+    if name:
+        spans = [(s, e) for s, e in spans if text[s:e] in (name, name.upper())]
+    if term in ("R", "C"):
+        spans = [(s, e) for s, e in spans if text[e:e + 1] not in ("-", "'", "&", ".") or text[e:e + 2] in (".", ".\n", ". ")]
+    return spans
 
 
 def _in_list(text: str, start: int, end: int) -> bool:
@@ -314,7 +388,7 @@ def scan(jd_text: str, company: str = "") -> list[str]:
 _VAGUE_HEAD = re.compile(
     r"\b(?:support|solutions?|assessments?|layers?|initiatives?|efforts?|needs|objectives?|activities|tasks?|"
     r"insights?|outcomes?|opportunit(?:y|ies)|capabilities|excellence|environment|landscape|ecosystem|space|"
-    r"scripts?|work|items?|deliverables?|movement|tools?|technologies|platforms?|systems?|projects?|programs?|"
+    r"scripts?|work|workflows?|guidance|items?|deliverables?|movement|tools?|technologies|platforms?|systems?|projects?|programs?|"
     r"teams?|initiatives|standards|patterns|processes|functions?|areas?|domains?|methods?|approaches?|skills?|"
     r"abilit(?:y|ies)|knowledge|experience|understanding|background|mindset|culture)$", re.I)
 _SOFT = re.compile(
@@ -325,6 +399,20 @@ _SOFT = re.compile(
     r"data|analytics|engineering|development|processing|integration|design|testing|reporting|"
     r"[a-z]+ing)$", re.I)
 _MAX_WORDS = 4
+# Headings, job boards, form fields and bare category words, however they are written.
+_NOT_SKILL = {"qualifications", "responsibilities", "requirements", "benefits", "indeed", "glassdoor", "ziprecruiter",
+              "eeoc", "eeo", "fmla", "ada", "lgbtq", "lgbtqia", "free", "belong", "cloud", "software", "engineer", "change", "unit",
+              "information technology", "social security numbers", "payment details", "remote", "hybrid", "usa",
+              "full time", "part time", "bronze", "silver", "gold", "senior", "junior", "bachelor", "master"}
+
+
+def _is_noise(term: str, content: str) -> bool:
+    low = term.lower()
+    if low in _NOT_SKILL or not re.search(r"[a-z]", low):
+        return True
+    # LinkedIn is a skill for a recruiter or marketer, not when it is a form field or a page link.
+    return low == "linkedin" and not any(_ASK.search(l) and not re.search(r"profile|url|follow|page", l, re.I)
+                                         for l in content.splitlines() if "linkedin" in l.lower())
 
 
 def _compact(s: str) -> str:
@@ -368,7 +456,7 @@ def vet(term: str, jd_text: str, company: str = "", content: Optional[str] = Non
     if not t or len(t) > 60 or len(t.split()) > _MAX_WORDS:
         return None
     content = content if content is not None else job_content(jd_text, company)
-    if _is_company_term(t, company):
+    if _is_company_term(t, company) or _is_noise(t, content):
         return None
     low = t.lower()
     known = low in _VOCAB_LOWER
@@ -413,6 +501,35 @@ def vet(term: str, jd_text: str, company: str = "", content: Optional[str] = Non
     if len(words) == 1 and not re.search(r"[A-Z0-9+#./]", t[1:] if len(t) > 1 else t) and t.islower():
         return None   # a plain lowercase word outside the vocabulary ("technical", "governance")
     return spelled
+
+
+_CUE = re.compile(
+    r"\b(?:experience (?:with|in|using)|proficien\w+ (?:in|with)|knowledge of|expertise in|familiar(?:ity)? with|"
+    r"skilled in|certified in|understanding of|background in|such as|including|responsible for)\s+([^.;:\n]{3,200})", re.I)
+_LEAD = re.compile(r"^(?:(?:a|an|the|any|other|various|strong|modern|and|or|both|current|basic|advanced|"
+                   r"similar|related|relevant|all|our|your|their)\s+)+", re.I)
+MAX_HARVEST = 20
+
+
+def harvest(jd_text: str, company: str = "") -> list[str]:
+    """Skills named after a requirement cue ("experience with patient assessment,
+    IV therapy and wound care"), for any profession. Used when the AI extractor is
+    unavailable, because the vocabulary above is mostly technical."""
+    content = job_content(jd_text, company)
+    out, seen = [], set()
+    for m in _CUE.finditer(content):
+        for part in re.split(r",|\(|\)|\band\b|\bor\b|\be\.g", m.group(1)):
+            t = _LEAD.sub("", part.strip())
+            if not 1 <= len(t.split()) <= 3 or re.search(
+                    r"\b(?:to|for|with|in|of|on|at|by|that|which|is|are|as|we|you|years?|not|where|plus|\w+ly)\b|(?:practices|disciplines|concepts)$", t, re.I):
+                continue
+            if len(t.split()) > 1 and t.split()[0].lower().endswith("ing") and t.lower() not in _VOCAB_LOWER:
+                continue   # "building scalable ...", "writing Kafka producers": a duty, not a skill name
+            v = vet(t, jd_text, company, content)
+            if v and v.lower() not in seen:
+                seen.add(v.lower())
+                out.append(v)
+    return out[:MAX_HARVEST]
 
 
 def finalize(keywords: Iterable[str], jd_text: str, company: str = "", add_scanned: bool = True) -> list[str]:
